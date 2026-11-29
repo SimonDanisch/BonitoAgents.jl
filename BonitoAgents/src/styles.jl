@@ -2372,7 +2372,8 @@ const ChatStyles = Bonito.Styles(
     # `color` explicitly, like every other control here: a select that paints its
     # own background and leaves the text to the UA gets `fieldtext`, which follows
     # the OS scheme. See the `html:root { color-scheme: light }` note above.
-    CSS(".bt-rv-folder",
+    # What is reviewed (the uncommitted changes or a branch), styled the same.
+    CSS(".bt-rv-folder, .bt-rv-target",
         "max-width" => "180px", "font-size" => "var(--bw-font-size-xs)", "padding" => "3px 6px",
         "border" => "1px solid var(--bw-border)", "border-radius" => "var(--bw-radius-sm)",
         "background" => "var(--bw-bg-panel)", "color" => "var(--bw-text)",

@@ -23,6 +23,16 @@ pieces fit together.
   password goes from the chat to that worker's sudo, never to the agent.
 - A file too large to open ("Can't open slides.pptx — 77.1 MB is too large to
   open as text") can be downloaded from that message: it has a Download button.
+- The review tab (⋯ → Review changes) reviews a branch, not only the uncommitted
+  changes: pick it in the header, from the local branches (the checked-out one
+  first) or the remote ones. It shows what the branch changed since it split
+  from origin's default branch, like a pull request, also after it is committed
+  and pushed; another base can be typed next to it. The checked-out branch
+  includes the uncommitted work. Comments tell the agent which branch they are
+  about, and when it is not checked out, that the line numbers are that
+  branch's. The previous base field compared against the base's latest commit,
+  so whatever the base gained since showed up as the branch reverting it. Needs
+  the updated worker.
 
 ### Fixed
 

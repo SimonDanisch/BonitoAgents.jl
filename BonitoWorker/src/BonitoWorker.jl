@@ -3272,18 +3272,27 @@ end
 # unified patch, parsed on the server (review.jl). Doing the parse there rather
 # than here keeps this side to plumbing and makes the parser testable headlessly.
 #
-#     {type:"git_diff", request_id, path, base?}
-#  -> {type:"git_diff_response", request_id, repo, branch, head, base, patch}
+#     {type:"git_diff", request_id, path, base?, target?}
+#  -> {type:"git_diff_response", request_id, repo, branch, head, base, scope,
+#      target, worktree, commits, merge_base, dirty, default_base, branches,
+#      remote_branches, patch}
 #     {type:"git_diff_response", request_id, error:"..."}
 #
-# `base` empty ⇒ the working tree against HEAD, i.e. everything the agent has
-# touched and not committed — the common case for reviewing a turn's work.
-# Otherwise it's the working tree against that ref (a branch, a tag, a sha), for
-# reviewing a whole feature branch.
+# `target` empty ⇒ the working tree against HEAD, i.e. everything the agent has
+# touched and not committed — the common case for reviewing a turn's work. (An
+# older server may still send a `base` without a target: the working tree
+# against that ref.)
 #
-# UNTRACKED files are included as synthetic "new file" patches. Without them a
-# review of an agent's work silently misses every file it CREATED, which is
-# usually the most important thing to look at.
+# `target` a branch ⇒ what that branch changed since it split from `base` (the
+# remote's default branch when empty), like a pull request: the diff starts at
+# their merge base, so commits `base` gained since then do not show up as the
+# branch undoing them. For the CHECKED-OUT branch the new side is the working
+# tree, uncommitted work included, so line numbers match the files on disk.
+#
+# UNTRACKED files are included as synthetic "new file" patches whenever the new
+# side is the working tree. Without them a review of an agent's work silently
+# misses every file it CREATED, which is usually the most important thing to
+# look at.
 
 # Run a git command in `dir`, returning (ok, stdout). Never throws: a non-zero
 # exit is an answer here (no commits yet, not a repo, unknown ref), and each
@@ -3371,8 +3380,56 @@ end
 #     treat "one chunk" and "one response" as the same turn.
 const GIT_DIFF_CHUNK_BYTES = 256 * 1024
 
+"""
+    default_review_base(root) -> String
+
+The ref a branch is reviewed against when the user names none: the remote's
+default branch, which is what a pull request is opened against. The local
+`main` comes last because it is routinely behind: a branch cut from a newer
+`origin/main` would then show origin's commits as its own. `""` when the
+repository has none of them.
+"""
+function default_review_base(root::AbstractString)
+    head = git_capture(root, `symbolic-ref --quiet --short refs/remotes/origin/HEAD`)
+    head.ok && !isempty(strip(head.out)) && return String(strip(head.out))
+    for ref in ("origin/main", "origin/master", "main", "master")
+        is_commit(root, ref) && return ref
+    end
+    return ""
+end
+
+is_commit(root::AbstractString, ref::AbstractString) =
+    !startswith(ref, "-") && git_capture(root, `rev-parse --verify --quiet $(ref * "^{commit}")`).ok
+
+"""
+    review_branches(root; max_branches = 100) -> (branches, remote_branches)
+
+The branches the review tab offers, most recently committed first. Remote
+branches only where no local branch has the same name: that one is the branch
+being worked on, its remote copy a possibly older snapshot of it.
+"""
+function review_branches(root::AbstractString; max_branches::Int = 100)
+    res = git_capture(root, `for-each-ref --sort=-committerdate '--format=%(refname)' refs/heads refs/remotes`)
+    res.ok || return (branches = String[], remote_branches = String[])
+    refs = split(res.out, '\n'; keepempty = false)
+    branches = String[chopprefix(r, "refs/heads/") for r in refs if startswith(r, "refs/heads/")]
+    names = Set(branches)
+    remote_branches = String[]
+    for r in refs
+        startswith(r, "refs/remotes/") || continue
+        name = chopprefix(r, "refs/remotes/")
+        slash = findfirst('/', name)
+        slash === nothing && continue
+        own = name[nextind(name, slash):end]
+        # `origin/HEAD` is the pointer to the default branch, not a branch.
+        own == "HEAD" || own in names || push!(remote_branches, String(name))
+    end
+    return (branches = first(branches, max_branches),
+            remote_branches = first(remote_branches, max_branches))
+end
+
 function git_diff_response(request_id::AbstractString, path::AbstractString,
-                           base::AbstractString)
+                           base::AbstractString, target::AbstractString = "")
     try
         isempty(path) && error("missing path")
         isdir(path) || error("not a directory: $path")
@@ -3382,13 +3439,10 @@ function git_diff_response(request_id::AbstractString, path::AbstractString,
 
         head_res = git_capture(root, `rev-parse --short HEAD`)
         head = head_res.ok ? strip(head_res.out) : ""
+        # "HEAD" when detached, which is also what the tab offers as the
+        # checked-out entry then.
         branch_res = git_capture(root, `rev-parse --abbrev-ref HEAD`)
         branch = branch_res.ok ? strip(branch_res.out) : ""
-
-        # Empty base ⇒ working tree vs HEAD (vs the empty tree on a fresh repo,
-        # where HEAD doesn't resolve). An explicit base is used verbatim so the
-        # user can review against a branch, tag or sha.
-        effective = isempty(base) ? (isempty(head) ? GIT_EMPTY_TREE : "HEAD") : base
 
         # Scope the diff to the FOLDER that was asked about, not the whole
         # repository. A project is routinely a package inside a bigger checkout,
@@ -3398,26 +3452,62 @@ function git_diff_response(request_id::AbstractString, path::AbstractString,
         rel = relpath(abspath(path), root)
         scope = (rel == "." || startswith(rel, "..")) ? String[] : [rel]
 
-        diff = git_capture(root,
-            `diff --no-color --no-ext-diff --find-renames -U3 $effective -- $scope`)
+        default_base = default_review_base(root)
+        # What the diff compares: `from` is the old side; the new side is the
+        # working tree when `worktree`, else the commit `tip`.
+        worktree = isempty(target) || target == branch || target == "HEAD"
+        tip = worktree ? "HEAD" : String(target)
+        commits = 0
+        merge_base = ""
+        if isempty(target)
+            # Empty base ⇒ working tree vs HEAD (vs the empty tree on a fresh
+            # repo, where HEAD doesn't resolve).
+            from = effective = isempty(base) ? (isempty(head) ? GIT_EMPTY_TREE : "HEAD") : String(base)
+        else
+            effective = isempty(base) ? default_base : String(base)
+            isempty(effective) && error("nothing to compare `$(target)` against: this repository " *
+                                        "has no origin/main, main or master, so name a base branch")
+            is_commit(root, tip) || error("not a branch or commit here: $(target)")
+            is_commit(root, effective) || error("not a branch or commit here: $(effective)")
+            mb = git_capture(root, `merge-base $effective $tip`)
+            mb.ok || error("`$(target)` and `$(effective)` share no history")
+            from = String(strip(mb.out))
+            merge_base = from[1:min(end, 12)]
+            count = git_capture(root, `rev-list --count $from..$tip`)
+            commits = count.ok ? parse(Int, strip(count.out)) : 0
+        end
+
+        diff = git_capture(root, worktree ?
+            `diff --no-color --no-ext-diff --find-renames -U3 $from -- $scope` :
+            `diff --no-color --no-ext-diff --find-renames -U3 $from $tip -- $scope`)
         diff.ok || error("git diff against '$(effective)' failed (unknown ref?)")
         patch = diff.out
 
-        untracked = git_capture(root, `ls-files --others --exclude-standard -z -- $scope`)
-        if untracked.ok
-            rels = filter(!isempty, split(untracked.out, '\0'))
-            for rel in Iterators.take(rels, GIT_UNTRACKED_MAX_FILES)
-                patch *= untracked_patch(root, String(rel))
-            end
+        # Files on disk only exist in the working tree; a branch that is not
+        # checked out has none.
+        untracked = worktree ? filter(!isempty, split(
+            git_capture(root, `ls-files --others --exclude-standard -z -- $scope`).out, '\0')) :
+            SubString{String}[]
+        for rel in Iterators.take(untracked, GIT_UNTRACKED_MAX_FILES)
+            patch *= untracked_patch(root, String(rel))
         end
+        # Whether a branch review of the checked-out branch includes work that
+        # is not committed yet, so the tab can say so.
+        dirty = worktree && !isempty(target) &&
+                (!isempty(untracked) || !git_capture(root, `diff --quiet HEAD -- $scope`).ok)
 
+        refs = review_branches(root)
         return Dict{String,Any}("type" => "git_diff_response", "request_id" => request_id,
                     "repo" => root, "branch" => branch, "head" => head,
                     "base" => effective, "patch" => patch,
                     # "" ⇒ the whole repo; otherwise the sub-path the diff was
                     # limited to, so the UI can say so rather than showing a repo
                     # root next to a diff that is not the repo's.
-                    "scope" => isempty(scope) ? "" : first(scope))
+                    "scope" => isempty(scope) ? "" : first(scope),
+                    "target" => String(target), "worktree" => worktree,
+                    "commits" => commits, "merge_base" => merge_base, "dirty" => dirty,
+                    "default_base" => default_base,
+                    "branches" => refs.branches, "remote_branches" => refs.remote_branches)
     catch e
         e isa InterruptException && rethrow()
         return Dict{String,Any}("type" => "git_diff_response", "request_id" => request_id,
@@ -3425,8 +3515,8 @@ function git_diff_response(request_id::AbstractString, path::AbstractString,
     end
 end
 
-# Split the reply into ≤ GIT_DIFF_CHUNK_BYTES frames; metadata (repo/branch/
-# head/base/scope) rides frame 1 only, every frame carries `chunk`. The ERROR
+# Split the reply into ≤ GIT_DIFF_CHUNK_BYTES frames; the metadata (every field
+# but the patch) rides frame 1 only, every frame carries `chunk`. The ERROR
 # path keeps the old single `git_diff_response` frame: the server routes it via
 # `deliver_rpc_response!`, which also resolves a chunked registration, so an
 # older server without the `git_diff_chunk` arm still sees every error.
@@ -3434,7 +3524,8 @@ function handle_git_diff(ws, cmd::AbstractDict)
     request_id = String(get(cmd, "request_id", ""))
     response = git_diff_response(request_id,
                                  String(get(cmd, "path", "")),
-                                 String(get(cmd, "base", "")))
+                                 String(get(cmd, "base", "")),
+                                 String(get(cmd, "target", "")))
     if haskey(response, "error")
         # One frame, still `git_diff_response` shaped: the server routes it via
         # `deliver_rpc_response!`, which also resolves a chunked registration.
@@ -3453,8 +3544,8 @@ function handle_git_diff(ws, cmd::AbstractDict)
                                  "index" => idx, "total" => total,
                                  "chunk" => chunk)
         if idx == 1
-            for k in ("repo", "branch", "head", "base", "scope")
-                frame[k] = String(get(response, k, ""))
+            for (k, v) in response
+                k in ("type", "request_id", "patch") || (frame[k] = v)
             end
         end
         try
