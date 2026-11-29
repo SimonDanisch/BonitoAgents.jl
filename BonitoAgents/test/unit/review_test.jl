@@ -165,7 +165,7 @@ end
     @test BT.comment_location(c1) == "src/a.jl:42"
     @test BT.comment_location(block) == "src/c.jl:10-13"
     @test occursin("`src/c.jl:10-13`", BT.review_ask_message(block, ""))
-    @test occursin("## 1. `src/c.jl:10-13`", BT.review_feedback_message([block], "", ""))
+    @test occursin("## 1. `src/c.jl:10-13`", BT.review_feedback_message([block], ""))
     # The 5-arg form is the single-line case — same line at both ends.
     @test BT.ReviewComment("f", 3, "new", "", "x").end_line == 3
 
@@ -175,9 +175,8 @@ end
     @test occursin("y = x + 1", ask)     # the code the user was looking at
     @test occursin("use muladd", ask)
 
-    batch = BT.review_feedback_message([c1, c2], "/repo", "main")
-    @test occursin("2 comments", batch)
-    @test occursin("diff vs `main`", batch)
+    batch = BT.review_feedback_message([c1, c2], "/repo")
+    @test occursin("2 comments on the uncommitted changes", batch)
     # Numbered, so a multi-comment review gets worked through rather than
     # half-addressed.
     @test occursin("## 1. `src/a.jl:42`", batch)
@@ -189,7 +188,7 @@ end
     @test occursin("don't refactor", batch)
 
     # Singular reads as singular.
-    @test occursin("1 comment on", BT.review_feedback_message([c1], "", ""))
+    @test occursin("1 comment on", BT.review_feedback_message([c1], ""))
 
     # Reviewing this repo means reviewing its markdown, and a snippet lifted from
     # a `.md` diff carries its own ``` — inside a 3-backtick fence that closes
@@ -220,10 +219,51 @@ end
     @test occursin("REMOVED", ask_del)
     @test occursin("before the change", ask_del)
     @test occursin("`a.jl:42`", ask_del)                 # still the clickable form
-    @test occursin("REMOVED", BT.review_feedback_message([del], "", ""))
+    @test occursin("REMOVED", BT.review_feedback_message([del], ""))
     # New-side comments — the overwhelming majority — stay clean.
     @test !occursin("REMOVED", BT.review_ask_message(c1, ""))
-    @test !occursin("REMOVED", BT.review_feedback_message([c1, c2], "", ""))
+    @test !occursin("REMOVED", BT.review_feedback_message([c1, c2], ""))
+
+    # A comment made on a branch says which, and against what. When that branch
+    # is not checked out, its line numbers are not the files on disk.
+    away = BT.ReviewSubject("feature", "origin/main", false)
+    here = BT.ReviewSubject("feature", "origin/main", true)
+    on_away = BT.ReviewComment("a.jl", 2, 2, "new", "> 2 +x\n", "why?", away)
+    ask_away = BT.review_ask_message(on_away, "/repo")
+    @test occursin("on branch `feature` (against `origin/main`)", ask_away)
+    @test occursin("not checked out", ask_away)
+    on_here = BT.ReviewComment("a.jl", 2, 2, "new", "> 2 +x\n", "why?", here)
+    @test occursin("branch `feature`", BT.review_ask_message(on_here, ""))
+    @test !occursin("not checked out", BT.review_ask_message(on_here, ""))
+    one = BT.review_feedback_message([on_away, on_away], "/repo")
+    @test occursin("2 comments on branch `feature` (against `origin/main`)", one)
+    @test length(collect(eachmatch(r"not checked out", one))) == 1   # said once, in the header
+    # A batch collected across two diffs names each comment's own.
+    mixed = BT.review_feedback_message([c1, on_away], "/repo")
+    @test occursin("on several diffs", mixed)
+    @test occursin("## 1. `src/a.jl:42` on the uncommitted changes", mixed)
+    @test occursin("## 2. `a.jl:2` on branch `feature`", mixed)
+    @test occursin("not checked out", mixed)
+end
+
+@testset "the target picker" begin
+    HS = BT.Bonito.Hyperscript
+    # (value, label, selected) of every option, in order, through the optgroups.
+    options(node) = [(HS.attrs(o)["value"], only(HS.children(o)), haskey(HS.attrs(o), "selected"))
+                     for o in Iterators.flatten(HS.tag(c) == "optgroup" ? HS.children(c) : (c,)
+                                                for c in HS.children(node))]
+    refs = BT.ReviewRefs("feature", ["main", "feature", "old"], ["origin/theirs"], "origin/main")
+    # The checked-out branch first, marked; then the others, then the remote ones.
+    @test options(BT.review_target_select(refs, "")) ==
+          [("", "Uncommitted changes", true), ("feature", "feature (checked out)", false),
+           ("main", "main", false), ("old", "old", false), ("origin/theirs", "origin/theirs", false)]
+    @test count(o -> o[3], options(BT.review_target_select(refs, "main"))) == 1
+    @test only(filter(o -> o[3], options(BT.review_target_select(refs, "origin/theirs"))))[1] == "origin/theirs"
+    # A target the list does not hold (a reopened tab before its first diff)
+    # stays selectable, so the picker shows what is on screen.
+    @test ("deleted-branch", "deleted-branch", true) in options(BT.review_target_select(BT.ReviewRefs(), "deleted-branch"))
+    @test ("HEAD", "detached HEAD (checked out)", true) in
+          options(BT.review_target_select(BT.ReviewRefs("HEAD", ["main"], String[], "main"), "HEAD"))
 end
 
 # The worker half: an untracked file has no git diff at all, so we synthesize

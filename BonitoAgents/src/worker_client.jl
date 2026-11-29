@@ -318,7 +318,7 @@ Assemble the fragments of a chunked worker reply (`git_diff_chunk`). The
 dispatch arm in the worker control loop feeds every decoded frame here; the
 frame carries `request_id`, `index`/`total` (Int — `normalize_wire` widened
 them), `chunk` (String, binary-safe on the MsgPack wire), and on the FIRST
-frame the reply's metadata (`repo`, `branch`, `head`, `base`, `scope`). Once
+frame every other field of the reply (`repo`, `branch`, `scope`, …). Once
 `received == total` the accumulator's channel gets the reassembled payload and
 `git_diff_on_worker`'s `take_pending!` returns it.
 
@@ -344,14 +344,15 @@ function deliver_chunk!(state::ServerState, cmd::AbstractDict)
         acc = get(state.pending_chunks, rid, nothing)
         acc === nothing && return nothing  # timed out / never registered
         if acc.total === nothing
-            # First frame: the worker ships repo/branch/head/base/scope here.
+            # First frame: the worker ships the reply's other fields here
+            # (repo, branch, the branch list, …).
             if total < 1
                 delete!(state.pending_chunks, rid)
                 return (acc.ch, ErrorException("git_diff: chunk frame announced total < 1"))
             end
             acc.total = total
-            for k in ("repo", "branch", "head", "base", "scope")
-                acc.meta[k] = String(get(cmd, k, ""))
+            for (k, v) in cmd
+                k in ("type", "request_id", "index", "total", "chunk") || (acc.meta[k] = v)
             end
         elseif index > acc.total
             delete!(state.pending_chunks, rid)
@@ -1942,14 +1943,18 @@ function close_eval_host_on_worker(state::ServerState, worker_id::AbstractString
 end
 
 """
-    git_diff_on_worker(state, worker_id, path; base = "", timeout = 60.0)
-        -> (repo, branch, head, base, patch)
+    git_diff_on_worker(state, worker_id, path; target = "", base = "", timeout = 60.0)
+        -> (repo, branch, head, base, scope, target, worktree, commits, merge_base,
+            dirty, default_base, branches, remote_branches, patch)
 
 Ask the worker for one unified diff of the git repository containing `path` —
-what the change-review tab shows. `base` empty means the working tree against
-`HEAD` (everything uncommitted, which is what an agent's turn produces);
-otherwise it's the working tree against that ref. Untracked files are included
-as synthetic "new file" sections, so files the agent CREATED are reviewable too.
+what the change-review tab shows. `target` empty means the working tree against
+`HEAD` (everything uncommitted, which is what an agent's turn produces).
+`target` a branch means what it changed since it split from `base` (the
+remote's default branch when empty), like a pull request; for the checked-out
+branch that includes the uncommitted work (`worktree`). Untracked files are
+included as synthetic "new file" sections whenever the new side is the working
+tree, so files the agent CREATED are reviewable too.
 
 The patch comes back as raw text (transport: chunked as `git_diff_chunk`
 frames, so no single control frame ever carries the whole multi-MB patch) and
@@ -1958,8 +1963,8 @@ generous: a first diff of a big repo (cold page cache, thousands of files)
 can take a while.
 """
 function git_diff_on_worker(state::ServerState, worker_id::AbstractString,
-                            path::AbstractString; base::AbstractString = "",
-                            timeout::Real = 60.0)
+                            path::AbstractString; target::AbstractString = "",
+                            base::AbstractString = "", timeout::Real = 60.0)
     reachable(state, worker_id) ||
         throw(WorkerUnreachableError("git_diff on '$worker_id'", "worker is not connected"))
     # Chunked reply, not one-frame: the patch runs to tens of MB on a busy
@@ -1970,14 +1975,18 @@ function git_diff_on_worker(state::ServerState, worker_id::AbstractString,
     rid, ch = register_chunked_rpc!(state)
     resp = try
         send_command(state, worker_id, Dict(
-            "type" => "git_diff", "request_id" => rid,
-            "path" => String(path), "base" => String(base)))
+            "type" => "git_diff", "request_id" => rid, "path" => String(path),
+            "base" => String(base), "target" => String(target)))
         take_pending!(state, ch, rid, timeout, "git_diff on '$worker_id'"; worker_id = worker_id)
     finally
         unregister_rpc!(state, rid)
     end
     resp isa AbstractDict || error("git_diff on '$worker_id': unexpected response shape")
     haskey(resp, "error") && error(String(resp["error"]))
+    # A worker from before branch reviews ignores `target` and answers with the
+    # uncommitted changes, which would then be shown as the branch.
+    isempty(target) || haskey(resp, "worktree") ||
+        error("this worker's BonitoWorker is too old to review a branch; update the worker")
     return (repo   = String(get(resp, "repo", "")),
             branch = String(get(resp, "branch", "")),
             head   = String(get(resp, "head", "")),
@@ -1985,6 +1994,15 @@ function git_diff_on_worker(state::ServerState, worker_id::AbstractString,
             # "" when the project IS the repo root; otherwise the sub-path the
             # diff was limited to.
             scope  = String(get(resp, "scope", "")),
+            target = String(get(resp, "target", "")),
+            # The new side is the files on disk (always so for an older worker).
+            worktree = get(resp, "worktree", true) === true,
+            commits  = Int(get(resp, "commits", 0)),
+            merge_base = String(get(resp, "merge_base", "")),
+            dirty    = get(resp, "dirty", false) === true,
+            default_base = String(get(resp, "default_base", "")),
+            branches = String[String(b) for b in get(resp, "branches", ())],
+            remote_branches = String[String(b) for b in get(resp, "remote_branches", ())],
             patch  = String(get(resp, "patch", "")))
 end
 

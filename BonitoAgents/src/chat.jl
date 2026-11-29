@@ -8338,7 +8338,7 @@ function chat_header(session::Bonito.Session, model::ChatModel)
     # to them reads as a sixth setting.
     review_item = DOM.button("Review changes";
         class   = "bw-menu-item bt-header-review",
-        title   = "Review this project's uncommitted changes — ask about or comment on any line",
+        title   = "Review this project's uncommitted changes or a branch — ask about or comment on any line",
         onclick = js"""event => {
             $(Bonito.JSString(close_menu_js))
             $(review_click).notify('__click__');

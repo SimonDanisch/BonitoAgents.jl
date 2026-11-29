@@ -320,7 +320,7 @@ handlers. Five things deserve a paragraph each:
 # A multi-MB payload — the git_diff patch — travels as a series of bounded
 # frames so neither side ever packs/sends/unpacks one giant frame. `total` is
 # `nothing` until the FIRST chunk announces how many frames to expect; `meta`
-# collects the reply fields (repo/branch/head/base/scope) that ride on frame 1
+# collects the reply fields (repo, branch, scope, …) that ride on frame 1
 # instead of being repeated per frame; `buf` reassembles the payload in order.
 mutable struct ChunkAccumulator
     ch       :: Channel{Any}

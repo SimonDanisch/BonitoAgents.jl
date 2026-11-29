@@ -49,7 +49,10 @@
                 if i == 1                                   # metadata rides frame 1
                     merge!(f, Dict("repo" => "/r", "branch" => "main",
                                    "head" => "abc123", "base" => "HEAD",
-                                   "scope" => "pkg"))
+                                   "scope" => "pkg",
+                                   # A branch review's fields: not only strings.
+                                   "target" => "feature", "worktree" => false,
+                                   "commits" => Int64(3), "branches" => Any["main", "feature"]))
                 end
                 BT.deliver_chunk!(st, f)
             end
@@ -60,6 +63,11 @@
             @test resp["head"]   == "abc123"
             @test resp["base"]   == "HEAD"
             @test resp["scope"]  == "pkg"
+            @test resp["target"] == "feature"
+            @test resp["worktree"] === false
+            @test resp["commits"] == 3
+            @test resp["branches"] == ["main", "feature"]
+            @test !haskey(resp, "chunk") && !haskey(resp, "index")   # transport, not reply
             @test !haskey(st.pending_chunks, rid)           # RPC fully resolved
         end
 

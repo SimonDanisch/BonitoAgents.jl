@@ -97,8 +97,12 @@ Every line has a `+`; shift-click a second one to cover a block. Two modes:
 surrounding code attached, and **Feedback** collects comments and delivers them
 as one numbered instruction when you press Send.
 
-Compare against the working tree or any branch, tag or commit, and `⤢` on a
-file header opens the whole file.
+The picker in the header chooses what to review: the uncommitted changes, or a
+branch, local or remote, also one that is already committed and pushed. A
+branch shows what it changed since it split from origin's default branch, like
+a pull request; type another base next to it. The checked-out branch includes
+the uncommitted work. `⤢` on a file header opens the whole file, as it is on
+disk.
 
 ![Asking about a line of the agent's refactor, in the change-review tab](assets/screenshot-review.png)
 

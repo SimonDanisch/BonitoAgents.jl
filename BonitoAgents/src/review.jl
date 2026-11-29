@@ -17,6 +17,10 @@
 # The diff itself comes from the worker (`git_diff_on_worker`) as one unified
 # patch and is parsed here — parsing on the server keeps the worker side to
 # plumbing and makes `parse_unified_diff` testable headlessly.
+#
+# What it shows is picked in the header: the uncommitted changes, or a branch,
+# which is everything it changed since it split from its base (a pull request
+# review, even after the branch is committed and pushed).
 
 # ── unified diff parsing ────────────────────────────────────────────────────
 
@@ -173,7 +177,71 @@ end
 # ── the panel ───────────────────────────────────────────────────────────────
 
 """
-    ReviewComment(file, line, end_line, side, snippet, text)
+    ReviewSubject(target, base, worktree)
+
+What a diff on screen was of, as the worker resolved it: `target` empty for the
+uncommitted changes, else the branch, compared against `base` from where the
+two split. `worktree` says the new side is the files on disk; it is not for a
+branch that is not checked out, whose line numbers then point into that branch.
+"""
+struct ReviewSubject
+    target   :: String
+    base     :: String
+    worktree :: Bool
+end
+
+ReviewSubject() = ReviewSubject("", "", true)
+
+# How a message names what was reviewed.
+subject_name(s::ReviewSubject) =
+    isempty(s.target) ? "the uncommitted changes" : "branch `$(s.target)` (against `$(s.base)`)"
+
+# The agent reads `path:line` as a place in the files on disk. Say when it is not.
+subject_note(s::ReviewSubject) = s.worktree ? "" :
+    "`$(s.target)` is not checked out here, so line numbers are from that branch, not from the files on disk."
+
+# The branches of the reviewed repository, as the last diff reported them.
+struct ReviewRefs
+    current         :: String            # checked out; "HEAD" when detached
+    branches        :: Vector{String}    # local, most recently committed first
+    remote_branches :: Vector{String}    # those without a local branch of the name
+    default_base    :: String            # what a branch is compared against by default
+end
+
+ReviewRefs() = ReviewRefs("", String[], String[], "")
+
+"""
+    review_target_select(refs, target)
+
+The picker for what the tab reviews: the uncommitted changes, the checked-out
+branch, the other branches, then the remote ones. `target` stays in the list
+when `refs` doesn't hold it (a reopened tab before its first diff, or a branch
+deleted since), so the picker never shows another choice than the one on screen.
+"""
+function review_target_select(refs::ReviewRefs, target::AbstractString)
+    option(label, value; kw...) =
+        DOM.option(label; value, kw..., (value == target ? (; selected = true) : (;))...)
+    branches = isempty(refs.current) ? refs.branches :
+        [refs.current; filter(!=(refs.current), refs.branches)]
+    label(b) = b != refs.current ? b : b == "HEAD" ? "detached HEAD (checked out)" : "$(b) (checked out)"
+    nodes = Any[option("Uncommitted changes", ""; title = "The working tree against HEAD")]
+    isempty(target) || target in branches || target in refs.remote_branches ||
+        push!(nodes, option(target, target))
+    isempty(branches) || push!(nodes, DOM.optgroup(
+        [b == refs.current ?
+             option(label(b), b; title = "What it changed since it split from the base branch, " *
+                                         "with the uncommitted changes") :
+             option(label(b), b) for b in branches]; label = "Branches"))
+    isempty(refs.remote_branches) || push!(nodes, DOM.optgroup(
+        [option(b, b) for b in refs.remote_branches]; label = "Remote branches"))
+    # Delegated `change` listener, like the folder picker: this is rebuilt by a `map`.
+    return DOM.select(nodes; class = "bt-rv-target",
+        title = "What to review: the uncommitted changes, or what a branch changed " *
+                "since it split from its base branch, like a pull request")
+end
+
+"""
+    ReviewComment(file, line, end_line, side, snippet, text[, subject])
 
 One note the user attached to a diff line — or to a BLOCK of them, which is what
 most review comments are actually about ("this loop", "this branch"). `end_line`
@@ -183,6 +251,8 @@ hunk extends the range.
 `snippet` is the code context as it was ON SCREEN (the browser sends it with the
 comment), so the message the agent receives shows exactly what the user was
 looking at — no re-derivation, no drift if the file changed in between.
+`subject` is the diff it was made on, so a batch collected across two branches
+still tells the agent which comment is about which.
 """
 struct ReviewComment
     file     :: String
@@ -191,8 +261,11 @@ struct ReviewComment
     side     :: String       # "new" | "old"
     snippet  :: String
     text     :: String
+    subject  :: ReviewSubject
 end
 
+ReviewComment(file, line, end_line, side, snippet, text) =
+    ReviewComment(file, line, end_line, side, snippet, text, ReviewSubject())
 ReviewComment(file, line, side, snippet, text) =
     ReviewComment(file, line, line, side, snippet, text)
 
@@ -235,7 +308,11 @@ listeners on them, so sharing them across renders costs nothing and keeps
 "the tab's state" in ONE place rather than split by lifetime.
 """
 struct ReviewState
-    base      :: Observable{String}          # "" ⇒ working tree vs HEAD
+    # What is reviewed: "" ⇒ the uncommitted changes, else a branch…
+    target    :: Observable{String}
+    # …against this ref, from where the two split. "" ⇒ the remote's default
+    # branch. Not used for the uncommitted changes.
+    base      :: Observable{String}
     mode      :: Observable{String}          # "ask" | "feedback"
     comments  :: Observable{Vector{ReviewComment}}
     reload    :: Observable{Int}
@@ -260,8 +337,9 @@ struct ReviewState
     open_path :: Observable{String}
 end
 
-ReviewState(; base::AbstractString = "", folder::AbstractString = "") =
-    ReviewState(Observable(String(base)), Observable("ask"),
+ReviewState(; target::AbstractString = "", base::AbstractString = "",
+              folder::AbstractString = "") =
+    ReviewState(Observable(String(target)), Observable(String(base)), Observable("ask"),
                 Observable(ReviewComment[]), Observable(0), Observable(""),
                 Observable(String(folder)), Observable(String[]),
                 Observable{Any}(nothing), Observable(0), Observable(0), Observable(""))
@@ -433,8 +511,11 @@ end
 
 function review_ask_message(c::ReviewComment, repo::AbstractString)
     io = IOBuffer()
+    s = c.subject
     println(io, "Question about `", comment_location(c), "`",
-                isempty(repo) ? "" : " (in `$(repo)`)", old_side_note(c), ":")
+                isempty(repo) ? "" : " (in `$(repo)`)",
+                isempty(s.target) ? "" : " on $(subject_name(s))", old_side_note(c), ":")
+    isempty(subject_note(s)) || println(io, subject_note(s))
     println(io)
     print_fenced(io, c.snippet)
     println(io)
@@ -442,19 +523,26 @@ function review_ask_message(c::ReviewComment, repo::AbstractString)
     return String(take!(io))
 end
 
-function review_feedback_message(comments::Vector{ReviewComment},
-                                 repo::AbstractString, base::AbstractString)
+# `comments` is never empty: Send refuses an empty batch.
+function review_feedback_message(comments::Vector{ReviewComment}, repo::AbstractString)
     io = IOBuffer()
     n = length(comments)
-    println(io, "Code review: ", n, n == 1 ? " comment" : " comments", " on the changes",
-                isempty(repo) ? "" : " in `$(repo)`",
-                isempty(base) ? "" : " (diff vs `$(base)`)", ".")
+    # Comments collected on one diff name it once; a batch that spans a switch
+    # of what is reviewed names it on every comment.
+    shared = allequal(c.subject for c in comments)
+    println(io, "Code review: ", n, n == 1 ? " comment" : " comments", " on ",
+                shared ? subject_name(first(comments).subject) : "several diffs",
+                isempty(repo) ? "" : " in `$(repo)`", ".")
+    shared && !isempty(subject_note(first(comments).subject)) &&
+        println(io, subject_note(first(comments).subject))
     println(io)
     println(io, "Please address each one. Stick to what the comments ask for — ",
                 "don't refactor anything they don't mention.")
     for (i, c) in enumerate(comments)
         println(io)
-        println(io, "## ", i, ". `", comment_location(c), "`", old_side_note(c))
+        println(io, "## ", i, ". `", comment_location(c), "`",
+                    shared ? "" : " on $(subject_name(c.subject))", old_side_note(c))
+        shared || isempty(subject_note(c.subject)) || println(io, subject_note(c.subject))
         println(io)
         print_fenced(io, c.snippet)
         println(io)
@@ -538,7 +626,7 @@ project_path(git_path::AbstractString, strip::AbstractString, add::AbstractStrin
     add * display_path(git_path, strip)
 
 function review_file_section(f::DiffFile, prefix::AbstractString = "",
-                             add::AbstractString = "")
+                             add::AbstractString = ""; worktree::Bool = true)
     nlines = sum(h -> length(h.lines), f.hunks; init = 0)
     # What the row SHOWS is relative to the reviewed folder — the folder is named
     # in the header, so repeating it on every row is the noise the prefix
@@ -557,8 +645,12 @@ function review_file_section(f::DiffFile, prefix::AbstractString = "",
         DOM.span("−$(f.deletions)"; class = "bt-rv-minus-count"),
         # Open the WHOLE file in its own tab. A separate button rather than a
         # clickable path, so it doesn't fight the <details> disclosure toggle.
+        # The tab shows the file on disk, which for a branch that is not checked
+        # out is another version than the one in the diff.
         DOM.button("⤢"; class = "bt-rv-open", type = "button",
-                   title = "Open this file", dataOpen = target_path))
+                   title = worktree ? "Open this file" :
+                           "Open this file as it is on disk (this branch is not checked out)",
+                   dataOpen = target_path))
     body = if f.binary
         DOM.div("binary file — no textual diff"; class = "bt-rv-binary")
     elseif isempty(f.hunks)
@@ -614,8 +706,19 @@ function Bonito.jsrender(session::Session, rp::ReviewPanel)
                                "reading the diff from the worker…";
         class = "bt-rv-empty"))
 
-    build_diff() = begin
-        base = st.base[]
+    # The branches of the repository on screen, and what the diff on screen is
+    # of (each comment carries the latter).
+    refs    = Observable(ReviewRefs())
+    subject = Ref(ReviewSubject())
+
+    # `current()` says this read is still the latest one asked for. Picking a
+    # branch, then another before the first diff landed, starts two reads whose
+    # replies can arrive in either order; `nothing` drops the older one.
+    build_diff(current) = begin
+        target = st.target[]
+        # The base only means something for a branch. Sent with the uncommitted
+        # changes it would make them the working tree against that ref.
+        base = isempty(target) ? "" : st.base[]
         wid = review_worker_id(model)
         isempty(wid) && (safe_set!(stat_txt, "");
                          return DOM.div("This chat has no project on a worker to diff.";
@@ -640,27 +743,36 @@ function Bonito.jsrender(session::Session, rp::ReviewPanel)
                 class = "bt-rv-empty")
         end
         res = try
-            git_diff_on_worker(model.state, wid, folder; base = base)
+            git_diff_on_worker(model.state, wid, folder; target, base)
         catch e
-            @warn "review: git diff failed" project = model.project_id exception = e
+            current() || return nothing
+            @warn "review: git diff failed" project = model.project_id target base exception = e
             safe_set!(stat_txt, "")
             return DOM.div(
                 DOM.div("Could not read the diff"; class = "bt-fv-error-title"),
                 DOM.div(first(split(sprint(showerror, e), '\n')); class = "bt-fv-error-detail");
                 class = "bt-tool-error bt-rv-error")
         end
+        current() || return nothing
         # Name what is actually on screen. The diff is scoped to the reviewed
         # folder, so showing a bare repo root next to it would claim more than the
         # tab is showing whenever that folder sits inside a bigger checkout.
         safe_set!(repo_txt, isempty(res.scope) ? res.repo :
                             rstrip(res.repo, '/') * "/" * res.scope)
         safe_set!(branch_txt, isempty(res.branch) ? res.head : res.branch)
+        safe_set!(refs, ReviewRefs(res.branch, res.branches, res.remote_branches, res.default_base))
+        subject[] = ReviewSubject(res.target, isempty(res.target) ? "" : res.base, res.worktree)
+        # A branch says how far it is from its base, and whether the files on
+        # disk add to it.
+        range = isempty(res.target) ? "" :
+            " · $(res.commits) commit$(res.commits == 1 ? "" : "s") since $(res.base)" *
+            (res.dirty ? " + uncommitted changes" : "")
         files = parse_unified_diff(res.patch)
         if isempty(files)
-            safe_set!(stat_txt, "no changes")
+            safe_set!(stat_txt, "no changes" * range)
             return DOM.div(
-                isempty(base) ? "Nothing has changed since the last commit." :
-                                "Nothing differs from `$(base)`.";
+                isempty(res.target) ? "Nothing has changed since the last commit." :
+                    "`$(res.target)` changes nothing since it split from `$(res.base)`.";
                 class = "bt-rv-empty")
         end
         adds = sum(f -> f.additions, files; init = 0)
@@ -676,7 +788,7 @@ function Bonito.jsrender(session::Session, rp::ReviewPanel)
         end
         dropped = length(files) - length(shown)
         safe_set!(stat_txt,
-            "$(length(files)) file$(length(files) == 1 ? "" : "s") · +$(adds) −$(dels)" *
+            "$(length(files)) file$(length(files) == 1 ? "" : "s") · +$(adds) −$(dels)" * range *
             (dropped > 0 ? " · $(dropped) more file$(dropped == 1 ? "" : "s") not shown " *
                            "(diff past $(REVIEW_MAX_LINES) lines)" : ""))
         # Rows drop the scope prefix they all share; the header carries it instead.
@@ -687,20 +799,26 @@ function Bonito.jsrender(session::Session, rp::ReviewPanel)
         # reviewing the project folder itself, which is the case that already
         # worked and must keep behaving identically.
         add = folder_rel_to_project(folder, review_worker_path(model))
-        return DOM.div((review_file_section(f, prefix, add) for f in shown);
+        return DOM.div((review_file_section(f, prefix, add; worktree = res.worktree) for f in shown);
                        class = "bt-rv-files")
     end
 
-    refresh_diff!() = Base.errormonitor(@async begin
-        safe_set!(stat_txt, "reading…")
-        # Swap the body to a loading state NOW. The worker round-trip behind
-        # `build_diff` can take tens of seconds on a big repo; leaving the old
-        # body up meanwhile reads as broken — with the folder picker freshly
-        # set it still says "pick one above" while a diff is already loading.
-        safe_set!(diff_dom, DOM.div("reading the diff from the worker…";
-                                    class = "bt-rv-empty"))
-        safe_set!(diff_dom, build_diff())
-    end)
+    generation = Threads.Atomic{Int}(0)
+    refresh_diff!() = begin
+        gen = Threads.atomic_add!(generation, 1) + 1
+        current() = generation[] == gen
+        Base.errormonitor(@async begin
+            safe_set!(stat_txt, "reading…")
+            # Swap the body to a loading state NOW. The worker round-trip behind
+            # `build_diff` can take tens of seconds on a big repo; leaving the old
+            # body up meanwhile reads as broken — with the folder picker freshly
+            # set it still says "pick one above" while a diff is already loading.
+            safe_set!(diff_dom, DOM.div("reading the diff from the worker…";
+                                        class = "bt-rv-empty"))
+            dom = build_diff(current)
+            dom === nothing || safe_set!(diff_dom, dom)
+        end)
+    end
 
     # Find the checkouts under the project, so the picker has something to offer.
     #
@@ -744,11 +862,18 @@ function Bonito.jsrender(session::Session, rp::ReviewPanel)
         isempty(picked) && refresh_diff!()
     end)
 
-    # ⟳ and a base change both mean "go ask again"; so does pointing the tab at a
-    # different folder.
+    # ⟳, picking something else to review and a base change all mean "go ask
+    # again" (the base only for a branch, the uncommitted changes ignore it).
     on(session, st.reload) do _; refresh_diff!(); end
-    on(session, st.base)   do _; refresh_diff!(); end
-    on(session, st.folder) do _; refresh_diff!(); end
+    on(session, st.target) do _; refresh_diff!(); end
+    on(session, st.base)   do _; isempty(st.target[]) || refresh_diff!(); end
+    # So does pointing the tab at a different folder. A branch or base of one
+    # repository means nothing in another, so that starts over at its
+    # uncommitted changes.
+    on(session, st.folder) do _
+        isempty(st.target[]) ? refresh_diff!() : safe_set!(st.target, "")
+        safe_set!(st.base, "")
+    end
     scan_repos!()
     isempty(st.folder[]) || refresh_diff!()
     body = diff_dom
@@ -798,9 +923,16 @@ function Bonito.jsrender(session::Session, rp::ReviewPanel)
                     "Found by scanning the project for checkouts.")
     end
 
+    target_select = map(review_target_select, session, refs, st.target)
+
+    # Only for a branch: the uncommitted changes are always against HEAD.
     base_input = DOM.input(; type = "text", class = "bt-rv-base",
-        placeholder = "vs HEAD", value = st.base,
-        title = "Compare against a branch, tag or commit. Empty = the working tree vs HEAD.",
+        placeholder = map(r -> isempty(r.default_base) ? "base branch" : "vs " * r.default_base,
+                          session, refs),
+        value = st.base,
+        style = map(t -> isempty(t) ? "display:none" : "", session, st.target),
+        title = "The branch it is compared against, from where the two split. " *
+                "Empty = the remote's default branch.",
         onchange = js"event => $(st.base).notify(event.target.value.trim())")
 
     # Session-scoped `map`s: their parent→child callbacks are registered on this
@@ -836,7 +968,7 @@ function Bonito.jsrender(session::Session, rp::ReviewPanel)
         metadata=(DOM.span(branch_txt;class="bt-fv-badge",
             style=map(b->isempty(b) ? "display:none" : "",session,branch_txt)),
             DOM.span(stat_txt;class="bt-rv-stat")),
-        actions=(DOM.span(st.status;class="bt-file-editor-status"),folder_select,base_input,
+        actions=(DOM.span(st.status;class="bt-file-editor-status"),folder_select,target_select,base_input,
             DOM.div(
                 DOM.button("Ask";class="bt-fv-seg",type="button",dataRvMode="ask"),
                 DOM.button("Feedback";class="bt-fv-seg",type="button",dataRvMode="feedback");
@@ -863,7 +995,8 @@ function Bonito.jsrender(session::Session, rp::ReviewPanel)
                           max(line, round(Int, get(payload, "end_line", line))),
                           String(get(payload, "side", "new")),
                           String(get(payload, "snippet", "")),
-                          String(text))
+                          String(text),
+                          subject[])
         if st.mode[] == "ask"
             if !model.session_alive[]
                 safe_set!(st.status, "no live session — start the chat first")
@@ -912,7 +1045,7 @@ function Bonito.jsrender(session::Session, rp::ReviewPanel)
             return
         end
         try
-            send_message!(model, UserMsg(review_feedback_message(cs, repo_txt[], st.base[])))
+            send_message!(model, UserMsg(review_feedback_message(cs, repo_txt[])))
             # Clear only AFTER the send succeeded: a failure that also ate the
             # comments would lose a whole review pass.
             safe_set!(st.comments, ReviewComment[])
@@ -935,6 +1068,7 @@ function Bonito.jsrender(session::Session, rp::ReviewPanel)
         const openPath = $(st.open_path);
         const modeObs = $(st.mode);
         const folderObs = $(st.folder);
+        const targetObs = $(st.target);
         const CONTEXT = 3;   // lines of code quoted on each side of the target
 
         const setMode = (m) => {
@@ -1037,13 +1171,15 @@ function Bonito.jsrender(session::Session, rp::ReviewPanel)
             });
         };
 
-        // The folder picker. Delegated, because the <select> is rebuilt by a
-        // `map` and an observable interpolated onto it goes null across a
-        // re-render — see the note where the element is built. `change` bubbles,
-        // so one listener on the root covers every rebuild of the node.
+        // The folder and target pickers. Delegated, because each <select> is
+        // rebuilt by a `map` and an observable interpolated onto it goes null
+        // across a re-render — see the note where the folder picker is built.
+        // `change` bubbles, so one listener on the root covers every rebuild.
         root.addEventListener('change', (e) => {
             const folder = e.target.closest('.bt-rv-folder');
             if (folder) folderObs.notify(folder.value);
+            const target = e.target.closest('.bt-rv-target');
+            if (target) targetObs.notify(target.value);
         });
 
         root.addEventListener('click', (e) => {
