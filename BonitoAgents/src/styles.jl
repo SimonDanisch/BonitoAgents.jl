@@ -1696,8 +1696,13 @@ const ChatStyles = Bonito.Styles(
         "z-index" => "40", "display" => "flex", "flex-direction" => "column",
         "background" => "var(--bw-bg-panel)", "border" => "1px solid var(--bw-border)",
         "border-radius" => "var(--bw-radius-sm)", "box-shadow" => "var(--bw-shadow-sm)"),
-    CSS(".bt-send-mode-option", "white-space" => "nowrap", "text-align" => "left", "min-height" => "40px"),
+    # Name over hint, both left-aligned: the menu's selector outweighs `.bw-btn`'s
+    # centring, which comes later.
+    CSS(".bt-send-mode-menu > .bt-send-mode-option", "white-space" => "nowrap", "text-align" => "left",
+        "min-height" => "40px", "flex-direction" => "column", "align-items" => "flex-start",
+        "justify-content" => "center", "gap" => "0"),
     CSS(".bt-send-mode-option[aria-checked=true]", "color" => "var(--bw-accent)"),
+    CSS(".bt-send-mode-hint", "font-size" => "var(--bw-font-size-xs)", "color" => "var(--bw-text-muted)"),
     # Yolo auto-continue nudge: an app-generated (not user) bubble. Muted so it
     # reads as a system message — dimmer, desaturated accent, lighter weight.
     CSS(".bt-user-msg.bt-user-msg-auto",
@@ -2172,6 +2177,28 @@ const ChatStyles = Bonito.Styles(
         "font-size" => "var(--bw-font-size-xs)",
         "color" => "var(--bw-text-faint)"),
     CSS(".bt-taskbar-activity:empty", "display" => "none"),
+
+    # The capsule that hides the whole bar (taskbar.jl): on phones and touch
+    # screens only, where the rows can cover most of the chat. Hidden, the bar
+    # is the capsule alone, with the number of tasks. Without a task it goes.
+    CSS(".bt-taskbar-toggle", "display" => "none"),
+    CSS("@media (max-width: 640px), (pointer: coarse)",
+        CSS(".bt-taskbar-toggle",
+            "pointer-events" => "auto",
+            "display" => "inline-flex", "align-items" => "center", "gap" => "4px",
+            "align-self" => "flex-start",
+            "min-height" => "28px", "padding" => "2px 10px",
+            "border-radius" => "999px",
+            "background" => "var(--bw-bg-panel)",
+            "border" => "1px solid var(--bw-border)",
+            "box-shadow" => "var(--bw-shadow-sm)",
+            "font-size" => "var(--bw-font-size-xs)",
+            "color" => "var(--bw-text-muted)",
+            "cursor" => "pointer"),
+        CSS(".bt-taskbar-toggle::after", "content" => "'▾'"),
+        CSS(".bt-taskbar.bt-taskbar-hidden .bt-taskbar-toggle::after", "content" => "'▸'"),
+        CSS(".bt-taskbar-toggle[data-count='0']", "display" => "none"),
+        CSS(".bt-taskbar.bt-taskbar-hidden > :not(.bt-taskbar-toggle)", "display" => "none")),
 
     # Mini stop button — the composer stop button's little sibling, shared
     # by taskbar slots and live tool pills: bordered circle, red rounded

@@ -34,6 +34,16 @@ pieces fit together.
   so whatever the base gained since showed up as the branch reverting it. Needs
   the updated worker.
 
+### Changed
+
+- A message typed while the agent works now goes in between by default: after
+  the agent's current step, without stopping the turn ("Queue in between", the
+  former "Queue after current message"). "Queue when done" is the other choice.
+  "Interrupt + send" is gone: Stop, then send, does the same.
+- On a phone or touch screen the taskbar can be hidden: its capsule counts the
+  tasks ("3 tasks"), and a tap hides every row or shows them again. The browser
+  remembers it.
+
 ### Fixed
 
 - A Claude chat was busy as soon as it was opened or its session restarted, when

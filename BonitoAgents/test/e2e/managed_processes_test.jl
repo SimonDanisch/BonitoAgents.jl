@@ -42,6 +42,8 @@
         pid = TK.new_chat(s;cwd,title="Supervised commands")
         vp = "document.querySelector('.bt-chatpane[data-pane-pid=\"$pid\"]')"
         task(id="render-1") = "$vp.querySelector('.bt-process-task[data-process-id=\"$id\"]')"
+        taskbar = "$vp.querySelector('.bt-taskbar')"
+        toggle = "$vp.querySelector('.bt-taskbar-toggle')"
         card(id) = "$vp.querySelector('.bt-tool-msg[data-msg-id*=\"$id\"]')"
         function result_says(id,text)
             target = card(id)
@@ -98,6 +100,26 @@
                 @test TK.wait_for(s,"process controls fit the phone",
                     "$(task()).getBoundingClientRect().right <= innerWidth+1 && $(task()).scrollWidth <= $(task()).clientWidth+1";timeout=10)
                 TK.screenshot(s,joinpath(tempdir(),"bonitoagents-managed-process-phone.png"))
+                # On a phone the rows can cover most of the chat: a capsule with
+                # their count hides them all.
+                @test TK.wait_for(s,"the taskbar's capsule shows its count on a phone",
+                    "$(toggle)?.offsetParent != null && $(toggle).textContent.trim() === '1 task'";timeout=10)
+                TK.eval_js(s,"$(toggle).click(); true")
+                @test TK.wait_for(s,"hidden, the capsule is all that is left",
+                    "$(task()).offsetParent === null && $(toggle).offsetParent !== null && $(toggle).getAttribute('aria-expanded') === 'false'";timeout=10)
+                TK.screenshot(s,joinpath(tempdir(),"bonitoagents-taskbar-hidden-phone.png"))
+            end
+            # On a wide screen there is no capsule, and nothing is hidden.
+            @test TK.wait_for(s,"a desktop shows the rows and no capsule",
+                "$(task()).offsetParent !== null && $(toggle).offsetParent === null";timeout=10)
+            # The choice outlives a reload.
+            TK.reload!(s)
+            @test TK.wait_for(s,"reload keeps the bar hidden",
+                "!!$(task()) && $(taskbar).classList.contains('bt-taskbar-hidden')";timeout=30)
+            TK.emulate_phone(s) do
+                @test TK.wait_for(s,"the hidden bar stays hidden on the phone","$(task()).offsetParent === null";timeout=10)
+                TK.eval_js(s,"$(toggle).click(); true")
+                @test TK.wait_for(s,"the capsule shows the rows again","$(task()).offsetParent !== null";timeout=10)
             end
             TK.eval_js(s,"$(task()).querySelector('.bw-menu-trigger').click(); true")
             TK.eval_js(s,"[...$(task()).querySelectorAll('.bw-menu-item')].find(b => b.textContent==='Force kill').click(); true")

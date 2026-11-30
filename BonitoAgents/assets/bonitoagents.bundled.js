@@ -2623,7 +2623,17 @@ class BonitoChat {
             const storedTodo = storage.get('bt-todo-collapsed');
             const paneW = this.container.closest('.bt-chatpane')?.clientWidth ?? window.innerWidth;
             this.taskbarEl.classList.toggle('bt-todo-collapsed', storedTodo != null ? storedTodo === '1' : paneW < 660);
+            const tasksHidden = storage.get('bt-taskbar-hidden') === '1';
+            this.taskbarEl.classList.toggle('bt-taskbar-hidden', tasksHidden);
+            this.taskbarEl.querySelector('.bt-taskbar-toggle')?.setAttribute('aria-expanded', String(!tasksHidden));
             this.onTaskbarClick = (ev)=>{
+                const tasksToggle = ev.target.closest('.bt-taskbar-toggle');
+                if (tasksToggle) {
+                    const h = this.taskbarEl.classList.toggle('bt-taskbar-hidden');
+                    tasksToggle.setAttribute('aria-expanded', String(!h));
+                    storage.set('bt-taskbar-hidden', h ? '1' : '0');
+                    return;
+                }
                 if (ev.target.closest('.bt-taskbar-todo-toggle')) {
                     const c = this.taskbarEl.classList.toggle('bt-todo-collapsed');
                     storage.set('bt-todo-collapsed', c ? '1' : '0');
@@ -3327,12 +3337,8 @@ class BonitoChat {
                 e.stopImmediatePropagation();
                 this.sendMode = modeOption.dataset.sendMode;
                 const trigger = this.app.querySelector('.bt-send-mode-trigger');
-                trigger.querySelector('.bt-send-mode-label').textContent = ({
-                    done: 'Queue when done',
-                    next: 'Queue after message',
-                    interrupt: 'Interrupt + send'
-                })[this.sendMode];
-                trigger.title = modeOption.textContent;
+                trigger.querySelector('.bt-send-mode-label').textContent = modeOption.querySelector('.bt-send-mode-name').textContent;
+                trigger.title = modeOption.title;
                 trigger.setAttribute('aria-label', trigger.title);
                 trigger.setAttribute('aria-expanded', 'false');
                 modeMenu.hidden = true;
@@ -3873,7 +3879,7 @@ class BonitoChat {
             type: 'send',
             text: this.textInput.value,
             attachments: payload,
-            mode: this.sendMode || 'done'
+            mode: this.sendMode || 'next'
         });
         this.textInput.value = '';
         this.textInput.dispatchEvent(new Event('input', {

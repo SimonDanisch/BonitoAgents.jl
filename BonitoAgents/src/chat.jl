@@ -8772,17 +8772,23 @@ function chat_composer(session::Session, model::ChatModel)
             });
         })();
     """
+    # What a message typed during a turn does. "next" by default: it reaches the
+    # agent between its steps, without stopping it (an agent that cannot take
+    # it waits for the turn, and says so). The labels are the same length, so
+    # the button keeps its size; the hint says what each one means.
     send_mode = DOM.div(
-        DOM.button(DOM.span("Queue when done"; class="bt-send-mode-label"); type="button",
+        DOM.button(DOM.span("Queue in between"; class="bt-send-mode-label"); type="button",
             class="bw-btn bw-btn-ghost bt-send-mode-trigger",
-            title="Queue for when done", var"aria-label"="Queue for when done",
+            title="Queue in between: after the agent's current step",
+            var"aria-label"="Queue in between: after the agent's current step",
             var"aria-haspopup"="menu", var"aria-expanded"="false"),
         DOM.div(
-            [DOM.button(label; type="button", role="menuitemradio",
-                class="bw-btn bw-btn-ghost bt-send-mode-option",
-                var"data-send-mode"=mode, var"aria-checked"=mode == "done" ? "true" : "false")
-             for (mode, label) in (("done", "Queue for when done"),
-                 ("next", "Queue after current message"), ("interrupt", "Interrupt + send"))];
+            [DOM.button(DOM.span(label; class="bt-send-mode-name"), DOM.span(hint; class="bt-send-mode-hint");
+                type="button", role="menuitemradio",
+                class="bw-btn bw-btn-ghost bt-send-mode-option", title="$label: $hint",
+                var"data-send-mode"=mode, var"aria-checked"=mode == "next" ? "true" : "false")
+             for (mode, label, hint) in (("next", "Queue in between", "after the agent's current step"),
+                                         ("done", "Queue when done", "after the agent's whole turn"))];
             class="bt-send-mode-menu", role="menu", hidden=true),
         class="bt-send-mode")
     DOM.div(
@@ -9072,7 +9078,7 @@ function parse_chat_command(msg::AbstractDict)::ChatCommand
         atts = get(msg, "attachments", Any[])
         return SendModeCommand(SendCommand(String(get(msg, "text", "")),
             atts isa AbstractVector ? collect(atts) : Any[]),
-            send_mode(get(msg, "mode", "done")))
+            send_mode(get(msg, "mode", "next")))
     elseif type == "queue.action"
         return QueueActionCommand(String(get(msg, "id", "")), String(get(msg, "action", "")))
     elseif type == "notice.dismiss"
