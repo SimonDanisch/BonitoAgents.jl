@@ -184,7 +184,13 @@ function Base.close(job::Job)
     return nothing
 end
 
-function publish(job::Job)
+# Sends the job's snapshot whenever it changes, and the same snapshot again after
+# `heartbeat` seconds without a change. The server takes a repeat as "still
+# here", so a reporter whose relay dropped (a server or worker restart) is back
+# within seconds even while its computation reports nothing new; one that stays
+# disconnected has really stopped. It used to wait for the next update, and a
+# long phase without one sat "Disconnected" next to dead jobs.
+function publish(job::Job; heartbeat::Real = 5.0)
     warned = false
     while true
         job.closed && return nothing
@@ -209,7 +215,15 @@ function publish(job::Job)
                 # A single wakeup and latest snapshot bound memory while offline.
                 isready(job.wake) && take!(job.wake)
                 latest = lock(() -> job.snapshot["seq"],job.lock)
-                latest == snapshot["seq"] && take!(job.wake)
+                if latest == snapshot["seq"]
+                    # The next update or the heartbeat, whichever comes first.
+                    beat = Timer(_ -> lock(() -> (isready(job.wake) || put!(job.wake,nothing)),job.lock), heartbeat)
+                    try
+                        take!(job.wake)
+                    finally
+                        close(beat)
+                    end
+                end
                 terminal = lock(() -> !(job.snapshot["status"] in ACTIVE),job.lock)
                 terminal || sleep(0.2)
             end

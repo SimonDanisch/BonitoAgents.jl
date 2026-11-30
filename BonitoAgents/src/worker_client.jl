@@ -729,6 +729,8 @@ function worker_link_changed!(state::ServerState, worker_id::String,
         if online
             @info "Worker connected" worker_id name = w.name
             wake_worker_chats!(state, worker_id)
+            projects = lock(() -> collect(keys(state.process_jobs)), state.lock)
+            foreach(pid -> refresh_process_tasks!(state,pid,worker_id), projects)
         else
             @info "Worker connection lost; its agents keep running until it reconnects" worker_id grace = state.worker_link_grace
         end

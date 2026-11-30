@@ -56,6 +56,26 @@
                 @test until("orphan",d -> d["status"] == "killed")
                 @test !(orphan["pgid"] in BW.process_groups_alive())
             end
+            @testset "a temporary snapshot failure cannot stop the monitor" begin
+                gate = joinpath(dir,"exit-gate")
+                start("exit-while-unwritable","while [ ! -f \"\$JOB_EXIT_GATE\" ]; do sleep 0.05; done";
+                      env=Dict("JOB_EXIT_GATE"=>gate))
+                mkdir(joinpath(s.directory,"jobs.json.tmp"))
+                try
+                    write(gate,"go")
+                    @test until("exit-while-unwritable",d -> d["status"] == "succeeded")
+                    @test !istaskdone(s.monitor)
+                finally
+                    rm(joinpath(s.directory,"jobs.json.tmp"))
+                end
+                persisted = timedwait(10.0;pollint=0.05) do
+                    jobs = BW.JSON.parsefile(joinpath(s.directory,"jobs.json"))["jobs"]
+                    any(d -> d["id"] == "exit-while-unwritable" && d["status"] == "succeeded",jobs)
+                end
+                @test persisted === :ok
+                start("after-snapshot-failure","exit 0")
+                @test until("after-snapshot-failure",d -> d["status"] == "succeeded")
+            end
             @testset "bounded logs and cursors" begin
                 start("output","yes 12345678 | head -c 9000000")
                 @test until("output",d -> d["status"] == "succeeded")
@@ -194,6 +214,39 @@ end
     restored = BT.process_book(again,project.id)
     @test epoch in restored.retired && current in restored.retired
     @test restored.epoch != current
+end
+
+@testitem "unit:managed_process_taskbar_reconciliation" tags=[:unit] begin
+    using BonitoAgents
+    const BT = BonitoAgents
+    state = BT.ServerState(;state_dir=mktempdir(),working_dir=mktempdir())
+    pid = "managed-taskbar"
+    book = BT.process_book(state,pid)
+    key(worker,id) = BT.managed_task_id(worker,id)
+    record(worker,id) = Dict{String,Any}("worker"=>worker,"id"=>id,"status"=>"running",
+        "started"=>time(),"connected"=>false,"prompt"=>nothing)
+    for id in ("missing","live","updated","dismissed")
+        book.jobs[key("desktop",id)] = record("desktop",id)
+    end
+    book.jobs[key("laptop","remote")] = record("laptop","remote")
+    hidden = book.jobs[key("desktop","dismissed")]
+    @test BT.dismiss_process_task!(state,pid,"desktop","dismissed")
+    @test book.jobs[key("desktop","dismissed")]["status"] == "running"
+    @test !haskey(hidden,"dismissed")
+
+    before = BT.active_process_records(book,"desktop")
+    book.jobs[key("desktop","updated")] = copy(book.jobs[key("desktop","updated")])
+    reported = [book.jobs[key("desktop","live")],book.jobs[key("desktop","dismissed")]]
+    @test BT.reconcile_process_list!(book,before,reported) == ["missing"]
+    @test book.jobs[key("desktop","missing")]["status"] == "lost"
+    for (worker,id) in (("desktop","live"),("desktop","updated"),("laptop","remote"))
+        @test book.jobs[key(worker,id)]["status"] == "running"
+    end
+
+    restarted = BT.ServerState(;state_dir=state.state_dir,working_dir=state.working_dir)
+    restored = BT.process_book(restarted,pid)
+    @test restored.jobs[key("desktop","missing")]["status"] == "lost"
+    @test restored.jobs[key("desktop","dismissed")]["dismissed"]
 end
 
 # A chat's commands on another worker (2026-11-13): which worker a call means, the

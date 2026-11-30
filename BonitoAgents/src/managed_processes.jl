@@ -49,10 +49,16 @@ isdone(t::ManagedProcessTask) = !(t.snapshot["status"] in BonitoWorker.PROCESS_A
 finalize!(::ManagedProcessTask) = nothing
 taskbar_slot_label(t::ManagedProcessTask, fallback) = t.snapshot["label"]
 has_activity_feed(::ManagedProcessTask) = true
+
+function process_task_connected(state, record)
+    w = get(state.workers[],record["worker"],nothing)
+    return get(record,"connected",false) && w !== nothing && isopen(w)
+end
+process_task_dismissible(state, record) =
+    !process_task_connected(state,record) || !isempty(get(record,"control_error",""))
+
 function taskbar_activity(t::ManagedProcessTask, now::Float64)
-    w = get(t.chat.state.workers[],t.worker,nothing)
-    connected = get(t.snapshot,"connected",false) && w !== nothing && isopen(w)
-    return !connected ? "worker disconnected" : !isempty(get(t.snapshot,"control_error","")) ?
+    return !process_task_connected(t.chat.state,t.snapshot) ? "worker disconnected" : !isempty(get(t.snapshot,"control_error","")) ?
         t.snapshot["control_error"] : t.snapshot["status"]
 end
 taskbar_dyn_key(t::ManagedProcessTask) =
@@ -67,7 +73,7 @@ function attach_process_tasks!(chat::ChatModel)
     @lock book.lock let
         for (key,d) in book.jobs
             task = get(book.tasks,key,nothing)
-            if !(d["status"] in BonitoWorker.PROCESS_ACTIVE)
+            if get(d,"dismissed",false) || !(d["status"] in BonitoWorker.PROCESS_ACTIVE)
                 task === nothing || finished!(task)
                 delete!(book.tasks,key)
                 continue
@@ -113,6 +119,10 @@ function managed_process_update!(state,worker,d; requested::Bool = false)
         previous !== nothing && (d["revision"],d["output_bytes"]) <
             (previous["revision"],previous["output_bytes"]) && return (false, false)
         record = merge(Dict{String,Any}(d),Dict{String,Any}("worker"=>String(worker),"connected"=>true))
+        if previous !== nothing && get(previous,"dismissed",false) &&
+                previous["epoch"] == record["epoch"] && previous["started"] == record["started"]
+            record["dismissed"] = true
+        end
         record["output"] = last(String(get(record,"output","")),2048)
         record["notify_pending"] = get(previous === nothing ? Dict() : previous,"notify_pending",false) ||
             (previous !== nothing && previous["status"] in BonitoWorker.PROCESS_ACTIVE &&
@@ -183,6 +193,50 @@ function saw_ending!(book::ProcessBook, worker::AbstractString, result::Abstract
         end
         seen && save_process_book!(book)
     end
+    return nothing
+end
+
+function active_process_records(book::ProcessBook, worker::AbstractString)
+    return lock(book.lock) do
+        Dict(key => d for (key,d) in book.jobs
+             if d["worker"] == worker && d["status"] in BonitoWorker.PROCESS_ACTIVE)
+    end
+end
+
+function reconcile_process_list!(book::ProcessBook, before::AbstractDict, reported::AbstractVector)
+    known = Set(d["id"] for d in reported)
+    return lock(book.lock) do
+        lost = String[]
+        for (key,record) in before
+            record["id"] in known && continue
+            # A later worker update or launch takes precedence over this list.
+            get(book.jobs,key,nothing) === record || continue
+            book.jobs[key] = merge(record, Dict{String,Any}(
+                "status"=>"lost", "finished"=>time(), "connected"=>false, "prompt"=>nothing,
+                "error"=>"The worker no longer tracks this process. Its exit status is unknown."))
+            push!(lost,record["id"])
+        end
+        isempty(lost) || save_process_book!(book)
+        return lost
+    end
+end
+
+# The worker replays the jobs it still has on reconnect. Ask for its full list
+# when opening a chat or reconnecting so an omitted job can leave the taskbar.
+function refresh_process_tasks!(state, pid, worker)
+    p = get(state.projects[],pid,nothing)
+    w = get(state.workers[],worker,nothing)
+    (p === nothing || w === nothing || !isopen(w) || !can(w,"managed_process")) && return
+    book = process_book(state,pid)
+    active = lock(() -> any(d -> d["worker"] == worker && d["status"] in BonitoWorker.PROCESS_ACTIVE,
+                           values(book.jobs)),book.lock)
+    active || return
+    Base.errormonitor(@async try
+        worker_process_request(state,p,w,Dict{String,Any}("action"=>"list"))
+    catch e
+        e isa InterruptException && rethrow()
+        @warn "could not refresh managed processes" project_id=pid worker exception=(e,catch_backtrace())
+    end)
     return nothing
 end
 
@@ -281,13 +335,31 @@ function worker_process_request(state::ServerState, p::ProjectInfo, w::WorkerInf
         delete!(request,"env")
     end
     request["project_id"] = p.id # bound by the authenticated channel, never caller-supplied
+    book = process_book(state,p.id)
+    before = action == "list" ? active_process_records(book,w.worker_id) : nothing
     response = worker_rpc(state,w.worker_id,"managed_process",request;timeout=20.0)
     result = response["result"]
-    if result isa AbstractDict && haskey(result,"id") && action != "output"
+    if before !== nothing
+        for record in result["jobs"]
+            key = managed_task_id(w.worker_id,String(record["id"]))
+            if haskey(before,key) && !(record["status"] in BonitoWorker.PROCESS_ACTIVE)
+                managed_process_update!(state,w.worker_id,record)
+            end
+        end
+        lost = reconcile_process_list!(book,before,result["jobs"])
+        if !isempty(lost)
+            chat = lock(() -> get(state.chat_models,p.id,nothing),state.lock)
+            if chat !== nothing
+                attach_process_tasks!(chat)
+                foreach(id -> refresh_job_cards!(chat,id),lost)
+                chat_emit(chat,prompts_event(chat))
+            end
+        end
+    elseif result isa AbstractDict && haskey(result,"id") && action != "output"
         managed_process_update!(state,w.worker_id,result; requested = true)
     end
     result isa AbstractDict && (haskey(result,"id") || haskey(result,"jobs")) &&
-        saw_ending!(process_book(state,p.id),w.worker_id,result)
+        saw_ending!(book,w.worker_id,result)
     return public_process_result(w,result)
 end
 
@@ -340,6 +412,19 @@ function close_managed_processes!(state,pid)
     return nothing
 end
 
+function dismiss_process_task!(state, pid, worker, id)
+    book = process_book(state,pid)
+    @lock book.lock let
+        key = managed_task_id(worker,id)
+        record = get(book.jobs,key,nothing)
+        record === nothing && return false
+        process_task_dismissible(state,record) || return false
+        book.jobs[key] = merge(record,Dict{String,Any}("dismissed"=>true))
+        save_process_book!(book)
+    end
+    return true
+end
+
 function managed_process_control!(model,id)
     action,worker,job = if startswith(id,"managed-control:")
         d = JSON.parse(id[length("managed-control:")+1:end])
@@ -349,6 +434,10 @@ function managed_process_control!(model,id)
         ("interrupt",String(worker),String(job))
     else
         return false
+    end
+    if action == "dismiss"
+        dismiss_process_task!(model.state,model.project_id,worker,job) && attach_process_tasks!(model)
+        return true
     end
     action in ("interrupt","terminate","kill") || error("unknown managed process control")
     Base.errormonitor(@async try
@@ -366,15 +455,21 @@ function managed_process_control!(model,id)
             d === nothing || (d["control_error"] = sprint(showerror,e))
         end
         attach_process_tasks!(model)
+        refresh_process_tasks!(root_state(model.state),model.project_id,worker)
         @error "managed process control failed" action job exception=(e,catch_backtrace())
     end)
     return true
 end
 
 function taskbar_extra_controls(session,bar,t::ManagedProcessTask)
-    controls = map(("terminate"=>"Terminate", "kill"=>"Force kill")) do (action,label)
+    actions = ["terminate"=>"Terminate", "kill"=>"Force kill"]
+    if process_task_dismissible(t.chat.state,t.snapshot)
+        push!(actions,"dismiss"=>"Dismiss entry")
+    end
+    controls = map(actions) do (action,label)
         payload = "managed-control:" * JSON.json(Dict{String,Any}("action"=>action,"worker"=>t.worker,"id"=>t.snapshot["id"]))
         DOM.button(label;class="bw-menu-item" * (action=="kill" ? " bw-menu-danger" : ""),
+            title=action=="dismiss" ? "Hide this entry without stopping the process" : label,
             onclick=js"event => { event.preventDefault(); event.stopPropagation(); $(bar.stop_request).notify($payload); }")
     end
     return (Menu(controls;title="Process controls"),)

@@ -36,6 +36,13 @@ pieces fit together.
 
 ### Fixed
 
+- Workers keep reporting command exits when the job state cannot be saved and
+  retry the save when storage is available. The taskbar reconciles jobs on
+  reload and reconnect, and unavailable entries can be dismissed.
+- The progress card shows a separate row for each job, with live jobs first and
+  individual dismiss controls. Running jobs reconnect after a relay restart
+  even when their progress has not changed.
+
 - Stop while Claude was still writing a tool call (its card said pending) left
   the chat busy: the call's closing frame, sent after the reply had ended, counted
   as the start of the agent's own work, and nothing ended that. Every later Stop

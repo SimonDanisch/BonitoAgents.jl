@@ -67,7 +67,7 @@
         "$job.dataset.jobId==='logged' && $job.querySelector('.bt-job-percent').textContent==='35%'";timeout=60)
     @test TK.wait_for(s,"standard logging finishes normally",
         "$job.dataset.status==='completed' && !$pane.querySelector('.bt-busy-active')";timeout=30)
-    TK.eval_js(s,"if (!$job.open) $job.querySelector('summary').click(); $job.querySelector('button').click(); true")
+    TK.eval_js(s,"if (!$job.open) $job.querySelector('summary').click(); $job.querySelector('.bt-job-row[data-job-id=\"logged\"] .bt-job-remove').click(); true")
     @test TK.wait_for(s,"dismissed job leaves both views", "$job.dataset.jobId!=='logged' && $ring.dataset.jobId!=='logged'";timeout=10)
     TK.reload!(s)
     @test TK.wait_for(s,"dismissal survives reload", "$job?.dataset.jobId!=='logged' && !!$pane?.querySelector('.bt-text-input')";timeout=30)
@@ -85,6 +85,64 @@
     TK.send_message(s,"failed progress")
     @test TK.wait_for(s,"failed jobs retain their details",
         "$job.dataset.status==='failed' && $ring.dataset.status==='failed' && $job.querySelector('.bt-job-detail-text').textContent.includes('Encoder exited') && !$pane.querySelector('.bt-busy-active')";timeout=30)
+    @test isempty(TK.js_errors(s))
+end
+
+# Several jobs at once, one of them dead: its process ended without a final
+# report. The card used to headline the oldest running job, here the dead one,
+# and squeeze the live job into an unlabelled line, with one "Dismiss" for
+# whichever was on top. Now the summary is the mean of all running jobs, each
+# job is a row with its own numbers and ✕, and removing the dead one leaves the
+# summary showing the live one.
+@testitem "e2e:job_progress_rows" setup=[SharedServer] tags=[:e2e] begin
+    s=SharedServer.server()
+    TK=SharedServer.TK
+    pidfile=tempname()
+    tool(action;kwargs...) = TK.mcp_call("bt_progress";real_process=true,arguments=merge(Dict{String,Any}("action"=>action,"id"=>"live"),Dict(string(k)=>v for (k,v) in kwargs)))
+    s.agent_fn[]=function(prompt)
+        if prompt=="start a job that dies"
+            program = "using .BonitoProgress; job=progress(\"Dying farm\";id=\"dying\",total=10,completed=2); flush_progress(job) || error(\"not acknowledged\"); write($(repr(pidfile)),string(getpid())); sleep(600)"
+            code = "run(pipeline(detach(`\$(Base.julia_cmd()) --startup-file=no -L \$(ENV[\"BONITOAGENTS_PROGRESS_CLIENT\"]) -e \$(" * repr(program) * ")`);stdout=devnull,stderr=stderr);wait=false); :launched"
+            return [TK.bt_eval(code;real_process=true),TK.text("Launched"),TK.end_turn()]
+        elseif prompt=="start a live job"
+            return [tool("start";label="Live render",total=100,completed=60,unit="frames"),TK.text("Rendering"),TK.end_turn()]
+        end
+        return [TK.text("Received $prompt"),TK.end_turn()]
+    end
+    pid=TK.new_chat(s;title="Jobrows")
+    pane="document.querySelector('.bt-chatpane[data-pane-pid=\"$pid\"]')"
+    job="$pane.querySelector('.bt-job-progress')"
+    ring="document.querySelector('.bt-side-item[data-project-id=\"$pid\"] .bt-job-icon')"
+    row(id)="$job.querySelector('.bt-job-row[data-job-id=\"$id\"]')"
+    text(sel)="$job.querySelector('$sel').textContent"
+    TK.send_message(s,"start a job that dies")
+    @test TK.wait_for(s,"the dying job reports","$job.dataset.jobId==='dying' && $(text(".bt-job-percent"))==='20%'";timeout=90)
+    @test timedwait(()->isfile(pidfile) && !isempty(read(pidfile,String)),30) === :ok
+    TK.send_message(s,"start a live job")
+    @test TK.wait_for(s,"two running jobs: the summary is their mean",
+        "$(text(".bt-job-label"))==='2 jobs' && $(text(".bt-job-percent"))==='40%' && $ring.querySelector('.bt-job-ring-fill').getAttribute('stroke-dashoffset')==='60'";timeout=60)
+
+    # The reporting process dies without a final report.
+    run(`kill -9 $(strip(read(pidfile,String)))`)
+    @test TK.wait_for(s,"the dead job is shown as disconnected, below the live one",
+        "$(text(".bt-job-count"))==='1 disconnected' && $(text(".bt-job-percent"))==='40%' && " *
+        "$job.querySelector('.bt-job-row').dataset.jobId==='live' && $(row("dying")).dataset.status==='offline' && " *
+        "$(row("dying")).querySelector('.bt-job-status').textContent==='Disconnected · last known progress'";timeout=30)
+    # Each row has its own numbers and its own control.
+    TK.eval_js(s,"if (!$job.open) $job.querySelector('summary').click(); true")
+    @test TK.eval_js(s,"$(row("live")).querySelector('.bt-job-row-label').textContent==='Live render' && " *
+        "$(row("live")).querySelector('.bt-job-row-percent').textContent==='60%' && " *
+        "$(row("live")).querySelector('.bt-job-row-count').textContent==='60 / 100 frames' && " *
+        "$(row("dying")).querySelector('.bt-job-row-percent').textContent==='20%' && " *
+        "$job.querySelectorAll('.bt-job-remove').length===2 && $job.querySelectorAll('.bt-job-row').length===2")
+    TK.screenshot(s,joinpath(tempdir(),"bonitoagents-job-rows.png"))
+    TK.eval_js(s,"$(row("dying")).querySelector('.bt-job-remove').click(); true")
+    @test TK.wait_for(s,"the summary mirrors the one job left",
+        "!$(row("dying")) && $(text(".bt-job-label"))==='Live render' && $(text(".bt-job-percent"))==='60%' && " *
+        "$(text(".bt-job-count"))==='60 / 100 frames' && $ring.querySelector('.bt-job-ring-fill').getAttribute('stroke-dashoffset')==='40'";timeout=10)
+    TK.reload!(s)
+    @test TK.wait_for(s,"the removal survives a reload",
+        "$job?.dataset.jobId==='live' && !$(row("dying")) && $(text(".bt-job-percent"))==='60%'";timeout=30)
     @test isempty(TK.js_errors(s))
 end
 

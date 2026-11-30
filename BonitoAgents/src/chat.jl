@@ -9161,6 +9161,13 @@ function handle_command!(model::ChatModel, ::Session, ::InitCommand)
     emit_saved_lenses(model, load_saved_lenses())
     reply!(model, cancel_state(model))
     reply!(model, prompts_event(model))
+    if !isempty(model.project_id)
+        state = root_state(model.state)
+        book = process_book(state,model.project_id)
+        workers = lock(() -> Set(d["worker"] for d in values(book.jobs)
+                                 if d["status"] in BonitoWorker.PROCESS_ACTIVE),book.lock)
+        foreach(worker -> refresh_process_tasks!(state,model.project_id,worker),workers)
+    end
     return nothing
 end
 

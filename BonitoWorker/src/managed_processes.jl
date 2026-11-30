@@ -297,6 +297,8 @@ end
 
 function monitor_processes!(s::ProcessSupervisor)
     seen = Dict{String,Tuple{Int,Int}}()
+    pending_save = false
+    save_failed = false
     while !s.closed
         active = lock(() -> [j for j in values(s.jobs) if j.record["status"] in PROCESS_ACTIVE], s.lock)
         needs_groups = any(j -> j.proc === nothing || process_exited(j.proc), active)
@@ -316,7 +318,7 @@ function monitor_processes!(s::ProcessSupervisor)
                     d["prompt"] = nothing
                     close_process_handle!(j)
                     finish!(j.launch)
-                    save_process_jobs!(s)
+                    pending_save = true
                 elseif observe!(j.launch, d)
                     d["revision"] += 1
                 end
@@ -327,6 +329,19 @@ function monitor_processes!(s::ProcessSupervisor)
                 process_snapshot(s,j)
             end
             snapshot === nothing || s.publish(snapshot)
+        end
+        if pending_save
+            # Exits can still be reported while the job directory is unwritable.
+            # Keep retrying the snapshot once storage is available again.
+            try
+                lock(() -> save_process_jobs!(s), s.lock)
+                pending_save = false
+                save_failed = false
+            catch e
+                (e isa SystemError || e isa Base.IOError) || rethrow()
+                save_failed || @warn "Could not save managed process exits; retrying" exception=(e,catch_backtrace())
+                save_failed = true
+            end
         end
         sleep(0.5)
     end

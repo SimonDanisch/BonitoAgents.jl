@@ -58,7 +58,10 @@ function job_update!(book::JobBook, frame, worker, connection)
             frame["seq"] < prior["seq"] && return nothing
             # A reconnect may replay the latest acknowledged state; reconnect
             # the indicator without allowing an older terminal state to revive.
+            # A reporter also repeats its state as a heartbeat (BonitoProgress
+            # `publish`): one on the same connection changes nothing to tell.
             if frame["seq"] == prior["seq"]
+                get(prior,"connected",false) && get(prior,"connection",nothing) == connection && return nothing
                 jobs[frame["id"]] = merge(prior,Dict{String,Any}("connected"=>true,"connection"=>connection))
                 book.changed[] = jobs
                 return nothing
@@ -228,7 +231,16 @@ function serve_progress_channel(state, channel, pid, worker)
 end
 
 # Both widgets use one snapshot and shared renderer. JS only changes text,
-# SVG attributes and native progress values; no node is replaced per tick.
+# SVG attributes and native progress values; a job's row is made once and then
+# updated, never replaced per tick.
+#
+# The summary is the chat's progress as a whole: with several jobs running it is
+# the mean of their measured fractions, a stalled one included until it is
+# removed, so it never shows one job's numbers as if they were everyone's. The
+# card used to headline the OLDEST running job, which could be a dead one (its
+# process gone without a final report) above a live job squeezed into an
+# unlabelled line. Each job is now a row of its own, live ones first, with its
+# own count, status and ✕ to remove it.
 function job_progress_view(session, book; icon=false)
     node = if icon
         DOM.div(; class="bt-job-icon",hidden=true)
@@ -237,9 +249,7 @@ function job_progress_view(session, book; icon=false)
             DOM.summary(DOM.span(;class="bt-job-label"),DOM.span(;class="bt-job-count"),
                 DOM.strong(;class="bt-job-percent"),DOM.progress(;class="bt-job-bar",max=1);
                 class="bt-job-summary"),
-            DOM.div(DOM.div(;class="bt-job-status"),DOM.div(;class="bt-job-detail-text"),
-                DOM.div(;class="bt-job-list"),
-                DOM.button("Dismiss";class="bw-btn bw-btn-ghost bw-btn-sm",type="button");class="bt-job-detail");
+            DOM.div(DOM.div(;class="bt-job-list");class="bt-job-detail");
             class="bt-job-progress",hidden=true)
     end
     dismiss = Observable(Dict{String,Any}())
@@ -258,7 +268,7 @@ function job_progress_view(session, book; icon=false)
     data = map(identity,session,book.changed)
     Bonito.onload(session,node,js"""el => {
         const data = $(data), icon = $(icon), dismiss = $(dismiss);
-        let selected = null, expiry = null;
+        let expiry = null;
         // Expiry uses server time, including after reload, even if the phone's
         // clock differs. Never expire running, paused or failed jobs.
         const clockOffset = $(time())*1000-Date.now();
@@ -276,59 +286,122 @@ function job_progress_view(session, book; icon=false)
             }
             el.append(svg);
         }
-        const active = j => ['running','paused','failed'].includes(j.status);
+        const running = j => ['running','paused'].includes(j.status);
+        // Still reporting: its connection is up and its worker online.
+        const live = j => j.connected && j.worker_online !== false;
+        const offline = j => running(j) && !live(j);
+        // Live jobs first, then the disconnected, the failed, everything else.
+        const rank = j => running(j) ? (live(j) ? 0 : 1) : (j.status==='failed' ? 2 : 3);
+        const fractionOf = j => j.total!==null ? Math.min(1,j.completed/j.total) : null;
+        const percentOf = j => {
+            const f=fractionOf(j), measured=f===null ? null : Math.floor(f*100)+'%';
+            return j.status==='completed' ? 'Completed'+(measured ? ' · '+measured : '') :
+                j.status==='running' && f===1 ? measured+' · finishing' : measured ||
+                ({completed:'Done',paused:'Paused',failed:'Failed',cancelled:'Stopped',closed:'Ended'})[j.status] || '…';
+        };
+        const statusOf = j => offline(j) ? 'Disconnected · last known progress' :
+            ({running:'Running',paused:'Paused',completed:'Completed',failed:'Failed',cancelled:'Cancelled',closed:'Ended before completion'})[j.status];
+        const etaOf = j => {
+            const seconds=j.total!==null && j.rate>0 && j.samples>=3 && j.updated_at-j.started_at>=5 ? (j.total-j.completed)/j.rate : null;
+            return seconds!==null && j.status==='running' && !offline(j) ?
+                ' · ETA ~'+(seconds>=60 ? Math.ceil(seconds/60)+' min' : Math.ceil(seconds)+' s') : '';
+        };
+        const countOf = j => j.total!==null ? j.completed.toLocaleString()+' / '+j.total.toLocaleString()+(j.unit ? ' '+j.unit : '') : '';
+        const setBar = (bar, f, moving) => {
+            if (f!==null) bar.value=f; else if (moving) bar.removeAttribute('value'); else bar.value=0;
+        };
+        // One row per job, made once and kept by id.
+        const rows = new Map(), list = icon ? null : el.querySelector('.bt-job-list');
+        const rowOf = j => {
+            let r=rows.get(j.id);
+            if (!r) {
+                r=document.createElement('div'); r.className='bt-job-row';
+                r.innerHTML='<div class="bt-job-row-head"><span class="bt-job-row-label"></span>'+
+                    '<span class="bt-job-row-count"></span><strong class="bt-job-row-percent"></strong>'+
+                    '<button type="button" class="bt-job-remove" title="Remove this job" aria-label="Remove this job">✕</button></div>'+
+                    '<progress class="bt-job-row-bar" max="1"></progress>'+
+                    '<div class="bt-job-status"></div><div class="bt-job-detail-text"></div>';
+                rows.set(j.id,r);
+            }
+            return r;
+        };
         const render = value => {
             clearTimeout(expiry);
             const now=(Date.now()+clockOffset)/1000;
             const jobs=Object.values(value).filter(j=>!j.dismissed &&
                 (j.status!=='completed' || now<j.updated_at+5)).sort((a,b)=>
-                Number(active(b))-Number(active(a)) || Number(b.primary)-Number(a.primary) ||
-                (active(a) ? a.started_at-b.started_at : b.updated_at-a.updated_at));
+                rank(a)-rank(b) || Number(b.primary)-Number(a.primary) ||
+                (running(a) ? a.started_at-b.started_at : b.updated_at-a.updated_at));
             const deadlines=jobs.filter(j=>j.status==='completed').map(j=>j.updated_at+5);
             if (deadlines.length) expiry=setTimeout(()=>{
                 if(el.isConnected) render(data.value);
             },Math.max(1,(Math.min(...deadlines)-now)*1000));
-            selected=jobs[0] || null;
-            el.hidden=!selected;
-            if (!selected) {
+            el.hidden=!jobs.length;
+            if (!jobs.length) {
                 delete el.dataset.jobId; delete el.dataset.status; delete el.dataset.indeterminate;
+                for (const r of rows.values()) r.remove();
+                rows.clear();
                 return;
             }
-            const j=selected, known=j.total!==null, fraction=known ? Math.min(1,j.completed/j.total) : null;
-            const offline=['running','paused'].includes(j.status) && (!j.connected || j.worker_online===false);
-            const measured=known ? Math.floor(fraction*100)+'%' : null;
-            const percent=j.status==='completed' ? 'Completed'+(known ? ' · '+measured : '') :
-                j.status==='running' && fraction===1 ? measured+' · finishing' : measured ||
-                ({completed:'Done',paused:'Paused',failed:'Failed',cancelled:'Stopped',closed:'Ended'})[j.status] || '…';
-            const label=j.label || 'Job progress';
-            el.dataset.jobId=j.id; el.dataset.status=offline ? 'offline' : j.status;
-            el.dataset.indeterminate=String(!known && j.status==='running' && !offline);
-            const status=offline ? 'Disconnected · last known progress' :
-                ({running:'Running',paused:'Paused',completed:'Completed',failed:'Failed',cancelled:'Cancelled',closed:'Ended before completion'})[j.status];
-            el.title=label+' · '+percent+' · '+status;
+            // The summary: every running job at once, or the one job there is.
+            const act=jobs.filter(running), top=act[0] || jobs[0];
+            let label, count, percent, fraction, status, statusText;
+            if (act.length>1) {
+                const known=act.map(fractionOf).filter(f=>f!==null);
+                fraction=known.length ? known.reduce((a,b)=>a+b,0)/known.length : null;
+                const off=act.filter(offline).length;
+                label=act.length+' jobs'+(jobs.length>act.length ? ' · +'+(jobs.length-act.length) : '');
+                count=off ? off+' disconnected' : '';
+                percent=fraction===null ? '…' : Math.floor(fraction*100)+'%';
+                status=off===act.length ? 'offline' : 'running';
+                statusText=off ? off+' of '+act.length+' disconnected' : 'Running';
+            } else {
+                fraction=fractionOf(top);
+                label=(top.label || 'Job progress')+(jobs.length>1 ? ' · +'+(jobs.length-1) : '');
+                count=countOf(top);
+                percent=percentOf(top);
+                status=offline(top) ? 'offline' : top.status;
+                statusText=statusOf(top);
+            }
+            el.dataset.jobId=top.id; el.dataset.status=status;
+            el.dataset.indeterminate=String(fraction===null && status==='running');
+            el.title=label+' · '+percent+' · '+statusText;
             el.setAttribute('aria-label',el.title);
             if (icon) {
-                el.querySelector('.bt-job-ring-fill').setAttribute('stroke-dashoffset',100-(fraction===null ? 20 : fraction*100));
-            } else {
-                el.querySelector('.bt-job-label').textContent=label+(jobs.length>1 ? ' · +'+(jobs.length-1) : '');
-                el.querySelector('.bt-job-count').textContent=known ? j.completed.toLocaleString()+' / '+j.total.toLocaleString()+(j.unit ? ' '+j.unit : '') : '';
-                el.querySelector('.bt-job-percent').textContent=percent;
-                const bar=el.querySelector('progress');
-                if (known) bar.value=fraction;
-                else if (j.status==='running' && !offline) bar.removeAttribute('value');
-                else bar.value=0;
-                bar.setAttribute('aria-label',label+' · '+status);
-                const seconds=known && j.rate>0 && j.samples>=3 && j.updated_at-j.started_at>=5 ? (j.total-j.completed)/j.rate : null;
-                const eta=seconds!==null && j.status==='running' && !offline ? ' · ETA ~'+(seconds>=60 ? Math.ceil(seconds/60)+' min' : Math.ceil(seconds)+' s') : '';
-                el.querySelector('.bt-job-status').textContent=status+eta;
-                el.querySelector('.bt-job-detail-text').textContent=j.detail || '';
-                el.querySelector('.bt-job-list').textContent=jobs.slice(1).map(other=>
-                    other.label+' · '+(other.total===null ? other.status : Math.floor(other.completed/other.total*100)+'%')).join('\n');
+                el.querySelector('.bt-job-ring-fill').setAttribute('stroke-dashoffset',Math.round(100-(fraction===null ? 20 : fraction*100)));
+                return;
             }
+            el.querySelector('.bt-job-label').textContent=label;
+            el.querySelector('.bt-job-count').textContent=count;
+            el.querySelector('.bt-job-percent').textContent=percent;
+            const bar=el.querySelector('.bt-job-bar');
+            setBar(bar,fraction,status==='running');
+            bar.setAttribute('aria-label',label+' · '+statusText);
+            const seen=new Set();
+            jobs.forEach((j,i)=>{
+                const r=rowOf(j); seen.add(j.id);
+                r.dataset.jobId=j.id; r.dataset.generation=j.generation;
+                r.dataset.status=offline(j) ? 'offline' : j.status;
+                r.querySelector('.bt-job-row-label').textContent=j.label || 'Job progress';
+                r.querySelector('.bt-job-row-count').textContent=countOf(j);
+                r.querySelector('.bt-job-row-percent').textContent=percentOf(j);
+                // One job: the summary's bar is its bar.
+                const rb=r.querySelector('.bt-job-row-bar');
+                rb.hidden=jobs.length===1;
+                setBar(rb,fractionOf(j),j.status==='running' && !offline(j));
+                r.querySelector('.bt-job-status').textContent=statusOf(j)+etaOf(j);
+                r.querySelector('.bt-job-detail-text').textContent=j.detail || '';
+                if (list.children[i]!==r) list.insertBefore(r,list.children[i] || null);
+            });
+            for (const [id,r] of rows) if (!seen.has(id)) { r.remove(); rows.delete(id); }
         };
-        if (!icon) el.querySelector('button').onclick=event=>{
-            event.preventDefault(); if (selected) dismiss.notify({id:selected.id,generation:selected.generation});
-        };
+        if (!icon) list.addEventListener('click',event=>{
+            const button=event.target.closest('.bt-job-remove');
+            if (!button) return;
+            event.preventDefault();
+            const r=button.closest('.bt-job-row');
+            dismiss.notify({id:r.dataset.jobId,generation:r.dataset.generation});
+        });
         data.on(render); render(data.value);
     }""")
     return DOM.div(JobProgressStyles,node;class="bt-job-slot")
@@ -358,7 +431,27 @@ const JobProgressStyles = Styles(
     CSS(".bt-job-detail", "padding"=>"var(--bw-space-2) var(--bw-space-3)",
         "border-top"=>"1px solid var(--bw-border)", "font-size"=>"var(--bw-font-size-ui)",
         "max-height"=>"30vh", "overflow"=>"auto"),
-    CSS(".bt-job-detail-text, .bt-job-list", "white-space"=>"pre-wrap", "overflow-wrap"=>"anywhere",
+    CSS(".bt-job-list", "display"=>"flex", "flex-direction"=>"column", "gap"=>"var(--bw-space-2)"),
+    CSS(".bt-job-row + .bt-job-row", "border-top"=>"1px solid var(--bw-border)", "padding-top"=>"var(--bw-space-2)"),
+    CSS(".bt-job-row-head", "display"=>"grid", "grid-template-columns"=>"minmax(0,1fr) auto auto auto",
+        "gap"=>"var(--bw-space-2)", "align-items"=>"center"),
+    CSS(".bt-job-row-label", "white-space"=>"nowrap", "overflow"=>"hidden", "text-overflow"=>"ellipsis"),
+    CSS(".bt-job-row-count", "color"=>"var(--bw-text-muted)", "font-size"=>"var(--bw-font-size-xs)", "white-space"=>"nowrap"),
+    CSS(".bt-job-row-percent", "font-size"=>"var(--bw-font-size-xs)", "font-variant-numeric"=>"tabular-nums"),
+    CSS(".bt-job-remove", "border"=>"0", "background"=>"none", "padding"=>"0 var(--bw-space-1)",
+        "cursor"=>"pointer", "color"=>"var(--bw-text-muted)", "font-size"=>"var(--bw-font-size-xs)", "line-height"=>"1"),
+    CSS(".bt-job-remove:hover", "color"=>"var(--bw-text)"),
+    CSS(".bt-job-row-bar", "display"=>"block", "height"=>"3px", "width"=>"100%", "margin-top"=>"var(--bw-space-1)",
+        "appearance"=>"none", "border"=>"0", "border-radius"=>"var(--bw-radius-sm)", "overflow"=>"hidden"),
+    CSS(".bt-job-row-bar[hidden]", "display"=>"none"),
+    CSS(".bt-job-row-bar::-webkit-progress-bar", "background"=>"var(--bw-bg-subtle)"),
+    CSS(".bt-job-row-bar::-webkit-progress-value", "background"=>"var(--bw-accent)"),
+    CSS(".bt-job-row-bar::-moz-progress-bar", "background"=>"var(--bw-accent)"),
+    CSS(".bt-job-row[data-status='offline'] .bt-job-row-bar::-webkit-progress-value", "background"=>"var(--bw-text-faint)"),
+    CSS(".bt-job-row[data-status='offline'] .bt-job-row-bar::-moz-progress-bar", "background"=>"var(--bw-text-faint)"),
+    CSS(".bt-job-row[data-status='failed'] .bt-job-status", "color"=>"var(--bw-error)"),
+    CSS(".bt-job-status", "margin-top"=>"var(--bw-space-1)"),
+    CSS(".bt-job-detail-text", "white-space"=>"pre-wrap", "overflow-wrap"=>"anywhere",
         "color"=>"var(--bw-text-muted)", "margin-top"=>"var(--bw-space-1)"),
     CSS(".bt-side-icon-wrap", "position"=>"relative"),
     CSS(".bt-job-icon", "position"=>"absolute", "inset"=>"-4px", "cursor"=>"pointer"),
@@ -369,7 +462,6 @@ const JobProgressStyles = Styles(
     CSS(".bt-job-icon[data-status='failed'] .bt-job-ring-fill", "stroke"=>"var(--bw-error)"),
     CSS(".bt-job-icon[data-status='completed'] .bt-job-ring-fill", "stroke"=>"var(--bw-success)"),
     CSS(".bt-job-icon[data-status='offline'] .bt-job-ring-fill", "stroke"=>"var(--bw-text-faint)"),
-    CSS(".bt-job-progress[data-status='failed'] .bt-job-status", "color"=>"var(--bw-error)"),
     CSS(".bt-job-icon[data-indeterminate='true'] .bt-job-ring-fill", "stroke-dasharray"=>"20 80",
         "animation"=>"bt-job-travel 2s linear infinite"),
     CSS("@keyframes bt-job-travel", CSS("from","stroke-dashoffset"=>"100"), CSS("to","stroke-dashoffset"=>"0")),

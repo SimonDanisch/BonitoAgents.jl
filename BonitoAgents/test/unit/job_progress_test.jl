@@ -138,6 +138,75 @@ end
     @test job.socket===nothing
 end
 
+# A reporter whose relay connection drops (a server or worker restart) comes back
+# by itself within a heartbeat, with no new update from its computation: it
+# repeats its last state. It used to wait for the next update, so a long phase
+# without one showed "Disconnected" like a dead job. And a repeat on the same
+# connection is no news for the server's tabs.
+@testitem "unit:progress_heartbeat" tags=[:unit] begin
+    using BonitoAgents, BonitoMCP, Sockets, JSON
+    using Bonito: on
+    const B=BonitoAgents
+    const P=BonitoMCP.BonitoProgress
+    listener=Sockets.listen(Sockets.localhost,0)
+    port=Sockets.getsockname(listener)[2]
+    received=Channel{Tuple{Int,Int}}(64)    # (connection number, seq)
+    server=@async begin
+        n=0
+        while isopen(listener)
+            sock=try accept(listener) catch e; e isa Base.IOError || rethrow(); break end
+            n+=1
+            @async begin
+                conn=n
+                try
+                    P.receive_frame(sock) == "grant" || error("bad grant")
+                    P.send_frame(sock,"ok")
+                    while true
+                        frame=JSON.parse(P.receive_frame(sock))
+                        put!(received,(conn,frame["seq"]))
+                        P.send_frame(sock,"ok $(frame["seq"])")
+                        conn==1 && (close(sock); break)   # the relay drops after one update
+                    end
+                catch e
+                    (e isa EOFError || e isa Base.IOError) || rethrow()
+                end
+            end
+        end
+    end
+    context=Dict("BONITOAGENTS_PROGRESS_ADDR"=>"127.0.0.1:$port","BONITOAGENTS_PROGRESS_TOKEN"=>"grant")
+    job=P.progress("Long phase";total=10,completed=3,context)
+    try
+        @test take!(received)==(1,1)
+        # No update follows; the reporter is back on a new connection anyway,
+        # with the same state, and goes on repeating it there.
+        t0=time()
+        @test timedwait(()->isready(received),10.0) === :ok
+        @test take!(received)==(2,1)
+        @test time()-t0 < 8
+        @test timedwait(()->isready(received),10.0) === :ok
+        @test take!(received)==(2,1)
+    finally
+        close(job); close(listener)
+    end
+
+    # The server: a repeat on the same connection changes nothing; one on a
+    # new connection marks the job connected again.
+    state=B.ServerState(;state_dir=mktempdir(),working_dir=mktempdir())
+    book=B.job_book(state,"heartbeat-test")
+    local_job=P.progress("Repeat";id="r",total=10,completed=3,context=Dict("BONITOAGENTS_PROGRESS_ADDR"=>"","BONITOAGENTS_PROGRESS_TOKEN"=>""))
+    B.job_update!(book,copy(local_job.snapshot),"w","c1")
+    notified=Ref(0)
+    on(_->(notified[]+=1),book.changed)
+    B.job_update!(book,copy(local_job.snapshot),"w","c1")
+    @test notified[]==0
+    B.progress_disconnected!(book,"c1")
+    @test !book.changed[]["r"]["connected"]
+    n=notified[]
+    B.job_update!(book,copy(local_job.snapshot),"w","c2")
+    @test notified[]==n+1
+    @test book.changed[]["r"]["connected"] && book.changed[]["r"]["connection"]=="c2"
+end
+
 @testitem "unit:progress_logging" tags=[:unit] begin
     using BonitoMCP, Logging
     const P=BonitoMCP.BonitoProgress
