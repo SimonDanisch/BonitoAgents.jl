@@ -257,7 +257,8 @@ const INTERRUPTED = Ref(false)
 # Drive ONE `session/prompt`. The dispatcher catches throws so a scenario
 # can `exit(1)` to simulate a crash without crashing the dispatcher first.
 function handle_prompt(prompt_id, scenario::AbstractString; prompt_text = LAST_PROMPT[])
-    if scenario == "normal"
+    # `remote_control_notice` differs only once a session is set up.
+    if scenario in ("normal", "remote_control_notice")
         for i in 1:N_CHUNKS
             cancelled[] && break
             agent_chunk("chunk$i "); pause()
@@ -1103,6 +1104,24 @@ end
 # loop on each `session/prompt`.
 const LAST_PROMPT = Ref{String}("")
 const SESSION_NOTICE_SUPPORTED = Ref(false)
+const NOTICES_SUPPORTED = Ref(false)        # the client announced `session.notices`
+
+# claude-agent-acp 0.113 under `remoteControlAtStartup`: once a session is set
+# up, new or loaded, it connects Remote Control and says so, 0.6 s after its
+# answer and with no prompt open. A `notice` to a client that announced
+# `session.notices`, else agent text (the adapter's `noticeOrTranscriptUpdate`).
+function remote_control_notice()
+    sleep(0.6)
+    title = "Remote Control connected"
+    link = "Continue this session from claude.ai/code or the Claude mobile app: https://claude.ai/code/session_mock"
+    if NOTICES_SUPPORTED[]
+        upd("notice", Dict("severity" => "info", "title" => title,
+                           "description" => link * "\nRun /remote-control off to disconnect."))
+    else
+        agent_chunk("\n\n> **$(title):** $(link)\n> Run /remote-control off to disconnect.\n\n")
+    end
+    return nothing
+end
 
 # A `model` config option with 12 choices — past the client's
 # MODEL_SEARCH_THRESHOLD (8), which is what makes it render the searchable
@@ -1149,6 +1168,7 @@ function dispatch_loop()
             air = get(get(get(caps, "_meta", Dict()), "jetbrains", Dict()), "air", Dict())
             SESSION_NOTICE_SUPPORTED[] = get(air, "version", 0) == 1 &&
                 "sessionFailure" in get(air, "capabilities", [])
+            NOTICES_SUPPORTED[] = get(get(caps, "session", Dict()), "notices", nothing) isa AbstractDict
             # `loadSession` must match reality (we answer session/load below):
             # the server reads it to decide whether to persist the session id.
             resp(id, Dict("protocolVersion" => 1,
@@ -1174,6 +1194,7 @@ function dispatch_loop()
                 Dict("name" => "compact", "description" => "Compact the chat history"),
                 Dict("name" => "clear",   "description" => "Clear the conversation"),
             ]))
+            SCENARIO == "remote_control_notice" && Base.errormonitor(@async remote_control_notice())
         elseif method == "session/load" && id !== nothing
             set_mcp_config!(get(msg, "params", Dict()))
             # An id a real agent no longer knows (rotated, pruned, another
@@ -1192,6 +1213,7 @@ function dispatch_loop()
             # ack (no replay), which resume tests rely on.
             SCENARIO == "dispatcher" && run_dispatcher_replay()
             resp(id, Dict("sessionId" => SESSION, "configOptions" => deepcopy(CONFIG_OPTIONS[])))
+            SCENARIO == "remote_control_notice" && Base.errormonitor(@async remote_control_notice())
         elseif method == "session/set_config_option" && id !== nothing
             params = get(msg, "params", Dict())
             option = findfirst(o -> o["id"] == params["configId"], CONFIG_OPTIONS[])

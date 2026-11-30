@@ -138,3 +138,17 @@ end
         end
     end
 end
+
+# claude-agent-acp sends a client that does not announce `session.notices` its
+# own notices as agent text (Remote Control connecting, 2026-11-30), which with
+# no prompt open left the chat busy for good. Every agent is told we show them.
+@testitem "unit:client_capabilities" tags = [:unit] begin
+    using BonitoAgents
+    const BT = BonitoAgents
+    for p in BT.current_providers()
+        caps = BT.client_capabilities(p)
+        @test caps["session"]["notices"] isa AbstractDict
+        @test caps["_meta"] == BT.client_meta(p)
+        @test caps["fs"]["readTextFile"] && caps["fs"]["writeTextFile"]
+    end
+end

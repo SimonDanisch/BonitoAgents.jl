@@ -216,7 +216,8 @@ function Client(cwd::String, handler::Handler = FSRequestHandler(cwd);
         send_request(conn, "initialize", Dict(
             "protocolVersion"    => 1,
             "clientCapabilities" => Dict(
-                "fs" => Dict{String,Any}("readTextFile" => true, "writeTextFile" => true)
+                "fs" => Dict{String,Any}("readTextFile" => true, "writeTextFile" => true),
+                "session" => session_capability()
             ),
             "clientInfo" => Dict{String,Any}("name" => "AgentClientProtocol.jl", "version" => "0.1.0")
         ), SETUP_TIMEOUT_SECONDS)

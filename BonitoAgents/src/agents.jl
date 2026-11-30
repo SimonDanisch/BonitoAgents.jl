@@ -35,6 +35,15 @@ replay(::AgentProvider) = ACP.Message[]
 client_meta(::BinAgent) = Dict{String,Any}()
 client_meta(::Union{CodexAgent,MockAgent,AgentProviders.MockAgent2}) = ACP.session_notice_capability()
 
+# What the chat offers an agent at `initialize`. `session.notices`: an adapter's
+# own notices come as `notice` updates, which open no turn, instead of as agent
+# text (`ACP.NoticeNotif`).
+client_capabilities(p::BinAgent) = Dict{String,Any}(
+    "fs"          => Dict{String,Any}("readTextFile" => true, "writeTextFile" => true),
+    "_meta"       => client_meta(p),
+    "elicitation" => p.elicitation,
+    "session"     => ACP.session_capability())
+
 # ── WorkerAgent — the worker path as a first-class agent ──────────────────────
 # Instead of spawning a local subprocess, a WorkerAgent opens a channel to a
 # registered worker, and the worker runs the chosen provider's binary on it: one
@@ -185,10 +194,7 @@ function start!(a::WorkerAgent; on_frame::Union{Function,Nothing} = nothing, rep
                           agent_turns = reports_autonomous_origin(a.provider))
     init = ACP.send_request(conn, "initialize", Dict(
         "protocolVersion"    => 1,
-        "clientCapabilities" => Dict(
-            "fs" => Dict{String,Any}("readTextFile" => true, "writeTextFile" => true),
-            "_meta" => client_meta(a.provider),
-            "elicitation" => a.provider.elicitation),
+        "clientCapabilities" => client_capabilities(a.provider),
         "clientInfo"         => Dict{String,Any}("name"    => "BonitoAgents.WorkerAgent",
                                      "version" => "0.1.0")))
     init_caps = get(ACP._result_dict(init), "agentCapabilities", nothing)

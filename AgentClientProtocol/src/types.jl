@@ -133,6 +133,22 @@ end
 session_notice_capability() = Dict{String,Any}("jetbrains" => Dict{String,Any}("air" => Dict(
     "version" => 1, "capabilities" => ["sessionFailure"])))
 
+# The adapter telling the user something, not the model: Remote Control that
+# connected, an MCP server that did not start, a task the user stopped.
+# claude-agent-acp sends a `notice` only to a client that announces
+# `session.notices` (`session_capability`). Any other client gets the notice as
+# an `agent_message_chunk`, which with no prompt open opened a turn of the
+# agent's own that nothing ended: with `remoteControlAtStartup` set, every
+# Claude chat was busy after it started or resumed (2026-11-30, 0.113).
+struct NoticeNotif <: SessionUpdate
+    severity::String
+    title::String
+    description::String
+end
+
+# The `session` client capability: `notice` updates are shown (`NoticeNotif`).
+session_capability() = Dict{String,Any}("notices" => Dict{String,Any}())
+
 # The version-1 AIR envelope (`_meta.jetbrains.air`) a frame carries, or nothing.
 function air_meta(params::AbstractDict)
     value = params
@@ -218,7 +234,8 @@ tool_is_terminal(u::SubagentUpdate) = tool_is_terminal(u.update)
 Whether `u` is the agent DOING something, as opposed to telling us about the
 session. Content the user watches appear — prose, thoughts, tool calls, plans —
 is work; `available_commands` / `current_mode` / `session_info` / `usage` are
-metadata that arrives on bind and at turn boundaries.
+metadata that arrives on bind and at turn boundaries. A `notice` (`NoticeNotif`)
+is the adapter speaking, so it is no work either, though it renders as text.
 
 The distinction matters because these updates also arrive with NO prompt open,
 and only work starts a turn of the agent's own (`AgentTurn`): a fresh session
@@ -895,6 +912,11 @@ function parse_session_update_kind(params::AbstractDict)::SessionUpdate
     elseif kind == "session_info_update"
         record = session_notice_record(params)
         return record === nothing ? UnknownUpdate(kind, params) : SessionNoticeNotif(record)
+    elseif kind == "notice"
+        title = get(params, "title", nothing)
+        title isa AbstractString || return UnknownUpdate(kind, params)
+        return NoticeNotif(String(get(params, "severity", "info")), String(title),
+                           String(get(params, "description", "")))
     elseif kind == "agent_thought_chunk"
         return AgentThoughtChunk(parse_content_block(get(params, "content", Dict())))
     elseif kind == "plan"

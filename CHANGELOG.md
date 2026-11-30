@@ -36,6 +36,14 @@ pieces fit together.
 
 ### Fixed
 
+- A Claude chat was busy as soon as it was opened or its session restarted, when
+  Claude Code connects Remote Control at startup (`remoteControlAtStartup` in
+  its settings): Stop did not end it, only Force stop did. claude-agent-acp 0.113
+  announces the connection in the chat, and to BonitoAgents that looked like the
+  agent starting work of its own that never ended. BonitoAgents now takes the
+  adapter's notices as notices: they still show in the chat, and the chat stays
+  idle. The same held for its other notices, such as an MCP server that did not
+  start or a background task the user stopped.
 - Workers keep reporting command exits when the job state cannot be saved and
   retry the save when storage is available. The taskbar reconciles jobs on
   reload and reconnect, and unavailable entries can be dismissed.

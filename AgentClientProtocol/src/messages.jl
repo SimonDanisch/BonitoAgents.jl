@@ -670,6 +670,15 @@ text_of(u::UserMessageChunk)  = u.content isa TextContent ? u.content.text : not
 # Three thin arms — the only place the wire chunk types appear — pick which
 # message kind a text delta belongs to; everything else is `append!`/`close`.
 parse_update!(out, st, u::AgentMessageChunk) = text!(out, st, AgentMessage, text_of(u))
+# A notice reads as the adapter writes it for a client without the capability
+# (claude-agent-acp's `noticeTranscriptText` + `transcriptBlock`): a blockquote
+# paragraph of its own, so the agent's next text does not run into it.
+parse_update!(out, st, u::NoticeNotif) = text!(out, st, AgentMessage, notice_text(u))
+function notice_text(u::NoticeNotif)
+    line = isempty(u.description) ? "**$(u.title)**" : "**$(u.title):** $(u.description)"
+    quoted = join((isempty(l) ? ">" : "> " * l for l in split(strip(line), r"\r?\n")), "\n")
+    return "\n\n" * quoted * "\n\n"
+end
 parse_update!(out, st, u::AgentThoughtChunk) = text!(out, st, Thought,      text_of(u))
 parse_update!(out, st, u::UserMessageChunk)  = text!(out, st, UserMessage,  text_of(u))
 

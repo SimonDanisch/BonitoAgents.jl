@@ -241,4 +241,49 @@ end
     end
 end
 
+# claude-agent-acp 0.113 under `remoteControlAtStartup` (2026-11-30): once a
+# session is set up, new or resumed, it connects Remote Control and posts a
+# notice with no prompt open. A client that did not announce `session.notices`
+# gets that notice as agent text, which opened a turn of the agent's own that
+# nothing ended: a Claude chat was busy as soon as it was opened, Stop reached
+# an agent with nothing to stop, and only Force stop got out.
+@testset "the adapter's notice after a resume leaves the chat idle" begin
+    s = scenario_server("remote_control_notice")
+    pane = "document.querySelector('.bt-chatpane[aria-hidden=false]')"
+    notices = "(($pane)?.innerText || '').split('Remote Control connected').length - 1"
+    idle = "(() => { const b = [...document.querySelectorAll('.bt-busy')]" *
+           ".find(e => e.offsetParent !== null); " *
+           "return !!b && !b.classList.contains('bt-busy-active'); })()"
+    try
+        TK.new_chat(s)
+        TK.send_message(s, "hello")
+        @test TK.wait_for(s, "the first reply", "(($pane)?.innerText || '').includes('chunk1')";
+                          timeout = 30) == true
+        @test TK.wait_for(s, "the first session's notice", "$notices >= 1"; timeout = 20) == true
+        @test TK.wait_for(s, "idle after the reply", idle; timeout = 20) == true
+
+        # A resume with no prompt open, as when a chat is opened after a restart.
+        @test TK.eval_js(s, "(() => { const t = ($pane)?.querySelector('.bt-header-menu .bw-menu-trigger'); " *
+                            "if (!t) return false; t.click(); return true; })()") == true
+        @test TK.wait_for(s, "Restart session is clicked",
+            "(() => { const b = [...(($pane)?.querySelectorAll('.bt-header-menu .bw-menu-item') || [])]" *
+            ".find(x => (x.textContent || '').trim().startsWith('Restart session')); " *
+            "if (!b) return false; b.click(); return true; })()"; timeout = 5) == true
+
+        # THE INVARIANT: the notice is shown, and the chat stays idle.
+        @test TK.wait_for(s, "the resumed session's notice", "$notices >= 2"; timeout = 30) == true
+        settled = try
+            TK.wait_for(s, "idle with the notice shown", idle; timeout = 10)
+        catch e
+            (e isa ErrorException && startswith(e.msg, "wait_for timed out")) || rethrow()
+            @info "cancel_misbehaving: the notice left the chat busy" diag = busy_diag(s)
+            false
+        end
+        @test settled == true
+        @test isempty(busy_diag(s).open_turns)
+    finally
+        close(s)
+    end
+end
+
 end
