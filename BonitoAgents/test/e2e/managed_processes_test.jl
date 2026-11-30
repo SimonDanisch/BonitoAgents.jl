@@ -11,6 +11,9 @@
             [call("start";card="process-repeat",argv=["sh","-c","trap '' INT TERM; echo managed-ready; sleep 300 & wait"],label="Managed render",cwd),TK.end_turn()]
         elseif prompt == "inspect managed"
             [call("status"),TK.end_turn()]
+        elseif prompt == "start stoppable"
+            [call("start";card="process-stoppable",id="stop-1",argv=["sh","-c","echo stoppable-ready; sleep 300"],
+                  label="Stoppable",cwd),TK.end_turn()]
         elseif prompt == "wait managed"
             [call("wait";seconds=0.5),TK.end_turn()]
         elseif prompt == "fail a job"
@@ -102,6 +105,24 @@
             TK.send_message(s,"inspect managed")
             @test TK.wait_for(s,"status confirms the forced exit",result_says("process-status","killed");timeout=30)
             @test TK.eval_js(s,"$(card("process-status")).textContent.includes('9')")
+
+            # 2026-11-29: a full disk stopped the worker's job monitor, and for 16
+            # hours no job there ended: Stop and Force kill left their rows at
+            # "interrupting" and "killing", and dead jobs piled up. The disk is
+            # full here as there: the worker cannot write its jobs down. Stop
+            # still ends the job, and its row goes.
+            TK.send_message(s,"start stoppable")
+            @test TK.wait_for(s,"the stoppable job runs",
+                "!!$(task("stop-1")) && $(task("stop-1")).textContent.includes('stoppable-ready')";timeout=60)
+            worker_id = strip(read(joinpath(s.h.worker_config,"worker_id"),String))
+            full = joinpath(s.h.worker_root,".bonitoagents-jobs",worker_id,"jobs.json.tmp")
+            mkdir(full)
+            try
+                TK.eval_js(s,"$(task("stop-1")).querySelector('.bt-taskbar-slot-stop').click(); true")
+                @test TK.wait_for(s,"Stop takes the row away though nothing can be saved","!$(task("stop-1"))";timeout=30)
+            finally
+                rm(full)
+            end
 
             # A job that fails: named, with its exit code, and not on a green pill.
             TK.send_message(s,"fail a job")

@@ -25,6 +25,8 @@ mutable struct ProcessSupervisor
     monitor::Union{Task,Nothing}
     publish::Function
     sudo::String       # the sudo to run instead of the PATH's, "" for that one (`sudo_program`, `ssh_route`)
+    unsaved::Bool      # exits recorded since jobs.json was last written (`save_exits!`)
+    save_failed::Bool  # the last write failed; warned once until one succeeds
 end
 
 process_key(project, id) = string(project, '\0', id)
@@ -35,7 +37,7 @@ process_text(bytes) = join(isvalid(c) ? c : '�' for c in String(copy(bytes)))
 function ProcessSupervisor(directory::AbstractString; sudo::AbstractString = get(ENV, "BONITOAGENTS_SUDO_PROGRAM", ""))
     mkpath(directory)
     return ProcessSupervisor(ReentrantLock(), Dict{String,ManagedProcess}(), Set{String}(),
-        String(directory), false, nothing, _ -> nothing, String(sudo))
+        String(directory), false, nothing, _ -> nothing, String(sudo), false, false)
 end
 
 function save_process_jobs!(s::ProcessSupervisor)
@@ -164,7 +166,14 @@ function start_process!(s::ProcessSupervisor, project::AbstractString, argv::Abs
         record["epoch"] = String(epoch)
         j = ManagedProcess(record, nothing, nothing, nothing, C_NULL, launch)
         s.jobs[key] = j
-        save_process_jobs!(s)
+        # Nothing runs that the worker could not find again after a crash: a
+        # job it cannot write down (a full disk) does not start, and is not kept.
+        try
+            save_process_jobs!(s)
+        catch
+            delete!(s.jobs, key)
+            rethrow()
+        end
         input = job_input(launch)
         try
             pipe = Pipe()
@@ -198,12 +207,12 @@ function start_process!(s::ProcessSupervisor, project::AbstractString, argv::Abs
             record["status"] = "failed"
             record["finished"] = time()
             record["error"] = sprint(showerror, e)
-            save_process_jobs!(s)
+            save_jobs!(s)
             (e isa Base.IOError || e isa SystemError || e isa ArgumentError || e isa ErrorException) || rethrow()
         finally
             release_input!(launch, input)
         end
-        save_process_jobs!(s)
+        save_jobs!(s)
         j
     end
     return publish_process!(s, job)
@@ -259,11 +268,101 @@ function managed_pid_reused(j)
         began > get(j.record,"recorded_at",j.record["started"]) + 2.0
 end
 
-function signal_process!(s::ProcessSupervisor, project, id, action::AbstractString)
+active_jobs(s::ProcessSupervisor) =
+    lock(() -> [j for j in values(s.jobs) if j.record["status"] in PROCESS_ACTIVE], s.lock)
+
+# Whether `j` has ended: its process exited, nothing of its process group is
+# left, and its output is read to the end. `groups` from `process_groups_alive`.
+function job_ended(j::ManagedProcess, groups)
+    return (j.proc === nothing || process_exited(j.proc)) && !managed_group_alive(j, groups) &&
+           (j.pump === nothing || istaskdone(j.pump))
+end
+
+# Record how `j` ended. Under the supervisor lock.
+function record_exit!(s::ProcessSupervisor, j::ManagedProcess)
+    d = j.record
+    d["exitcode"] = j.proc === nothing ? nothing : j.proc.exitcode
+    d["signal"] = j.proc === nothing ? nothing : j.proc.termsignal
+    d["finished"] = time()
+    d["status"] = j.proc === nothing ? "lost" : d["last_action"] == "kill" ? "killed" :
+        d["last_action"] in ("interrupt","terminate") ? "interrupted" :
+        success(j.proc) && isempty(d["error"]) ? "succeeded" : "failed"
+    d["revision"] += 1
+    d["prompt"] = nothing
+    close_process_handle!(j)
+    finish!(j.launch)
+    return nothing
+end
+
+"""
+    settle!(supervisor, jobs = active_jobs(supervisor)) -> Int
+
+Record the end of every job in `jobs` whose process is gone, save, and publish
+them; the number of jobs that ended. The monitor does this twice a second, and
+every request that reports, counts or stops jobs does it first, so a job whose
+process is gone never shows as running, whatever the monitor missed. On
+2026-11-29 a full disk stopped the monitor, and for 16 hours no job on that
+worker ended: Stop left its rows at "interrupting", and 45 dead jobs held off
+the worker's update.
+"""
+function settle!(s::ProcessSupervisor, jobs::AbstractVector = active_jobs(s))
+    isempty(jobs) && return 0
+    groups = any(j -> j.proc === nothing || process_exited(j.proc), jobs) ? process_groups_alive() : Set{Int}()
+    ended = lock(s.lock) do
+        filter(jobs) do j
+            (j.record["status"] in PROCESS_ACTIVE && job_ended(j, groups)) || return false
+            record_exit!(s, j)
+            return true
+        end
+    end
+    isempty(ended) && return 0
+    save_jobs!(s)
+    foreach(j -> publish_process!(s, j), ended)
+    return length(ended)
+end
+
+# Write the jobs after something changed them that has happened already: an exit,
+# a signal sent, an answer given. A failed write (a full disk) must not fail
+# that: it is warned about once, the change stays in memory, and the monitor
+# writes it once it can (`retry_save!`).
+function save_jobs!(s::ProcessSupervisor)
+    lock(s.lock) do
+        s.unsaved = true
+        try
+            save_process_jobs!(s)
+            s.unsaved = false
+            s.save_failed = false
+        catch e
+            (e isa SystemError || e isa Base.IOError) || rethrow()
+            s.save_failed || @warn "Could not save the managed processes; retrying" exception = (e, catch_backtrace())
+            s.save_failed = true
+        end
+    end
+    return nothing
+end
+retry_save!(s::ProcessSupervisor) = lock(() -> s.unsaved, s.lock) ? save_jobs!(s) : nothing
+
+# The jobs whose process really runs: an exit the monitor missed never counts.
+function live_jobs(s::ProcessSupervisor)
+    settle!(s)
+    return length(active_jobs(s))
+end
+
+"""
+    signal_process!(supervisor, project, id, action; confirm = 1.0)
+
+Send `action` ("interrupt", "terminate" or "kill") to job `id`'s process group,
+then wait up to `confirm` seconds for it to end, so the answer says how it ended
+rather than that it was asked to (`settle!`). A job that ignores the signal is
+answered as still "interrupting" / "terminating".
+"""
+function signal_process!(s::ProcessSupervisor, project, id, action::AbstractString; confirm::Real = 1.0)
     action in ("interrupt", "terminate", "kill") || throw(ArgumentError("unknown process signal"))
+    j = lock(() -> get(s.jobs, process_key(project,id), nothing), s.lock)
+    j === nothing && throw(ArgumentError("no managed process '$id' in this chat"))
+    # Gone already: there is nothing to signal, only its end to record.
+    settle!(s, [j])
     job = lock(s.lock) do
-        j = get(s.jobs, process_key(project,id), nothing)
-        j === nothing && throw(ArgumentError("no managed process '$id' in this chat"))
         j.record["status"] in PROCESS_ACTIVE || return j
         pid, pgid = j.record["pid"], j.record["pgid"]
         pid > 0 || error("process is still starting")
@@ -279,49 +378,44 @@ function signal_process!(s::ProcessSupervisor, project, id, action::AbstractStri
             end
         else
             pgid == pid && pgid != Int(ccall(:getpgrp, Cint, ())) || error("process does not own an isolated group")
+            # Nothing of the job runs any more (zombies at most, which a signal
+            # still "reaches"): it ended by itself, and `settle!` records its own
+            # exit once its output is read. A signal now would only call it killed.
+            managed_group_alive(j, process_groups_alive()) || return j
             sig = action == "interrupt" ? 2 : action == "terminate" ? 15 : 9
             result = ccall(:kill, Cint, (Cint,Cint), -pgid, sig)
             if result != 0
                 err = Libc.errno()
                 err == Libc.ESRCH || error("$action failed: $(Libc.strerror(err))")
+                return j      # it ended between the look above and the signal
             end
         end
         j.record["last_action"] = String(action)
         j.record["status"] = action == "interrupt" ? "interrupting" : action == "terminate" ? "terminating" : "killing"
         j.record["revision"] += 1
-        save_process_jobs!(s)
+        save_jobs!(s)
         j
+    end
+    # The answer says how the job ended, not only that it was asked to: a
+    # stopped job leaves the taskbar now, whether or not the monitor runs.
+    confirm > 0 && timedwait(confirm; pollint = 0.05) do
+        settle!(s, [job])
+        !lock(() -> job.record["status"] in PROCESS_ACTIVE, s.lock)
     end
     return publish_process!(s, job)
 end
 
+# Twice a second: record the jobs that ended (`settle!`, which also retries a
+# failed save) and publish the output and prompts of the ones still running.
 function monitor_processes!(s::ProcessSupervisor)
     seen = Dict{String,Tuple{Int,Int}}()
-    pending_save = false
-    save_failed = false
     while !s.closed
-        active = lock(() -> [j for j in values(s.jobs) if j.record["status"] in PROCESS_ACTIVE], s.lock)
-        needs_groups = any(j -> j.proc === nothing || process_exited(j.proc), active)
-        groups = needs_groups ? process_groups_alive() : Set{Int}()
-        for j in active
+        settle!(s)
+        retry_save!(s)
+        for j in active_jobs(s)
             snapshot = lock(s.lock) do
                 d = j.record
-                if (j.proc === nothing || process_exited(j.proc)) && !managed_group_alive(j, groups) &&
-                        (j.pump === nothing || istaskdone(j.pump))
-                    d["exitcode"] = j.proc === nothing ? nothing : j.proc.exitcode
-                    d["signal"] = j.proc === nothing ? nothing : j.proc.termsignal
-                    d["finished"] = time()
-                    d["status"] = j.proc === nothing ? "lost" : d["last_action"] == "kill" ? "killed" :
-                        d["last_action"] in ("interrupt","terminate") ? "interrupted" :
-                        success(j.proc) && isempty(d["error"]) ? "succeeded" : "failed"
-                    d["revision"] += 1
-                    d["prompt"] = nothing
-                    close_process_handle!(j)
-                    finish!(j.launch)
-                    pending_save = true
-                elseif observe!(j.launch, d)
-                    d["revision"] += 1
-                end
+                observe!(j.launch, d) && (d["revision"] += 1)
                 fingerprint = (Int(d["output_bytes"]), Int(d["revision"]))
                 key = process_key(d["project_id"], d["id"])
                 get(seen,key,nothing) == fingerprint && return nothing
@@ -330,22 +424,29 @@ function monitor_processes!(s::ProcessSupervisor)
             end
             snapshot === nothing || s.publish(snapshot)
         end
-        if pending_save
-            # Exits can still be reported while the job directory is unwritable.
-            # Keep retrying the snapshot once storage is available again.
-            try
-                lock(() -> save_process_jobs!(s), s.lock)
-                pending_save = false
-                save_failed = false
-            catch e
-                (e isa SystemError || e isa Base.IOError) || rethrow()
-                save_failed || @warn "Could not save managed process exits; retrying" exception=(e,catch_backtrace())
-                save_failed = true
-            end
-        end
         sleep(0.5)
     end
     return nothing
+end
+
+"""
+    start_monitor!(supervisor) -> supervisor
+
+Run `monitor_processes!` for as long as the supervisor is open, and start it
+again when it fails. An error in it is a bug and is logged as one, but it must
+not end the monitoring of every job on the worker, as one did on 2026-11-29.
+"""
+function start_monitor!(s::ProcessSupervisor)
+    s.monitor = Base.errormonitor(@async while !s.closed
+        try
+            monitor_processes!(s)
+        catch e
+            e isa InterruptException && rethrow()
+            @error "The managed process monitor failed; starting it again" exception = (e, catch_backtrace())
+            sleep(1.0)
+        end
+    end)
+    return s
 end
 
 function managed_process_request(s::ProcessSupervisor, project, args::AbstractDict)
@@ -363,6 +464,7 @@ function managed_process_request(s::ProcessSupervisor, project, args::AbstractDi
     limit isa Integer && 1 <= limit <= 65536 || throw(ArgumentError("max_bytes must be 1–65536"))
     offset = get(args,"offset",nothing)
     offset === nothing || (offset isa Integer && offset >= 0) || throw(ArgumentError("offset must be nonnegative"))
+    settle!(s)
     return @lock s.lock let
         if action == "list"
             return Dict{String,Any}("jobs"=>[process_snapshot(s,j;max_bytes=512) for j in values(s.jobs) if j.record["project_id"] == project])
@@ -376,13 +478,13 @@ end
 function close_process_jobs!(s::ProcessSupervisor, project=nothing; epoch=nothing)
     ids = @lock s.lock begin
         epoch === nothing || push!(s.closed_epochs,String(epoch))
-        save_process_jobs!(s)
+        save_jobs!(s)
         [(j.record["project_id"],j.record["id"]) for j in values(s.jobs)
             if j.record["status"] in PROCESS_ACTIVE && (project === nothing || j.record["project_id"] == project) &&
                 (epoch === nothing || get(j.record,"epoch","") == epoch)]
     end
     for (pid,id) in ids
-        signal_process!(s,pid,id,"kill")
+        signal_process!(s,pid,id,"kill"; confirm = 0)
     end
     return nothing
 end
@@ -446,7 +548,8 @@ function restore_process_jobs!(s::ProcessSupervisor)
             d["error"] = "Worker restarted; the previous job was stopped. Start a new job id to retry."
             d["revision"] += 1
         end
-        save_process_jobs!(s)
+        # A worker on a full disk must still start.
+        save_jobs!(s)
     end
     return nothing
 end

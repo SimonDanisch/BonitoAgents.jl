@@ -104,7 +104,7 @@ mutable struct Worker
         w.relay = start_mcp_relay(w.link)
         w.jobs.publish = d -> publish_worker_process!(w, d)
         restore_process_jobs!(w.jobs)
-        w.jobs.monitor = Base.errormonitor(@async monitor_processes!(w.jobs))
+        start_monitor!(w.jobs)
         return w
     end
 end
@@ -181,9 +181,9 @@ function persist_identity!(c::WorkerConfig)
     end
 end
 
-# What runs for the server: agents and eval hosts. A patient update waits for none.
-worker_load(w::Worker) = lock(() -> length(w.sessions) + length(w.eval_hosts), w.lock) +
-    lock(() -> count(j -> j.record["status"] in PROCESS_ACTIVE, values(w.jobs.jobs)), w.jobs.lock)
+# What runs for the server: agents, eval hosts and the jobs whose process really
+# runs (`live_jobs`). A patient update waits for none.
+worker_load(w::Worker) = lock(() -> length(w.sessions) + length(w.eval_hosts), w.lock) + live_jobs(w.jobs)
 worker_idle(w::Worker) = worker_load(w) == 0
 
 """

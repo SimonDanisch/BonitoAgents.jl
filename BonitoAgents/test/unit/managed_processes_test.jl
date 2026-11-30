@@ -3,8 +3,7 @@
     const BW = BonitoWorker
     if Sys.isunix()
         dir = mktempdir()
-        s = BW.ProcessSupervisor(joinpath(dir,"logs"))
-        s.monitor = @async BW.monitor_processes!(s)
+        s = BW.start_monitor!(BW.ProcessSupervisor(joinpath(dir,"logs")))
         start(id,script;kw...) = BW.start_process!(s,"chat-a",["sh","-c",script];
             id,cwd=dir,label=id,epoch="session-a",kw...)
         status(id) = BW.managed_process_request(s,"chat-a",Dict("action"=>"status","id"=>id))
@@ -43,8 +42,8 @@
                 sleep(0.6)
                 @test status("stubborn")["status"] == "interrupting"
                 @test BW.signal_process!(s,"chat-a","stubborn","terminate")["status"] == "terminating"
-                @test BW.signal_process!(s,"chat-a","stubborn","kill")["status"] == "killing"
-                @test until("stubborn",d -> d["status"] == "killed")
+                # Force kill answers how the job ended, not that it was asked to.
+                @test BW.signal_process!(s,"chat-a","stubborn","kill")["status"] == "killed"
                 @test !(stubborn["pgid"] in BW.process_groups_alive())
                 # The parent can exit while its child remains: it is still a
                 # live job until that process group has actually exited.
@@ -75,6 +74,62 @@
                 @test persisted === :ok
                 start("after-snapshot-failure","exit 0")
                 @test until("after-snapshot-failure",d -> d["status"] == "succeeded")
+            end
+            # 2026-11-29: the monitor died on a full disk, and for 16 hours no job
+            # on that worker ended. Stop and Force kill left their rows at
+            # "interrupting" and "killing", and 45 dead jobs counted as running and
+            # held off the worker's update. Without a monitor at all, nothing that
+            # reports, counts or stops a job may show one whose process is gone.
+            @testset "a job whose process is gone never shows as running, monitor or not" begin
+                lone = BW.ProcessSupervisor(mktempdir())
+                ask(action,id="") = BW.managed_process_request(lone,"chat-a",Dict("action"=>action,"id"=>id))
+                try
+                    quick = BW.start_process!(lone,"chat-a",["sh","-c","echo done"];id="quick",cwd=dir,label="quick")
+                    @test timedwait(() -> !(quick["pgid"] in BW.process_groups_alive()),10.0;pollint=0.05) === :ok
+                    @test timedwait(() -> ask("status","quick")["status"] == "succeeded",10.0;pollint=0.05) === :ok
+                    @test ask("status","quick")["output"] == "done\n"
+                    BW.start_process!(lone,"chat-a",["sh","-c","echo ready; sleep 300"];id="stopped",cwd=dir,label="stopped")
+                    @test timedwait(() -> occursin("ready",ask("status","stopped")["output"]),10.0;pollint=0.05) === :ok
+                    @test BW.live_jobs(lone) == 1
+                    # Stop answers how it ended, so its row goes at once.
+                    @test BW.signal_process!(lone,"chat-a","stopped","interrupt")["status"] == "interrupted"
+                    @test BW.live_jobs(lone) == 0
+                    @test all(d -> !(d["status"] in BW.PROCESS_ACTIVE),ask("list")["jobs"])
+                    # A job that already ended is not signalled: its end is recorded.
+                    BW.start_process!(lone,"chat-a",["sh","-c","exit 0"];id="gone",cwd=dir,label="gone")
+                    @test timedwait(() -> BW.process_groups_alive() |> g -> !(lone.jobs[BW.process_key("chat-a","gone")].record["pgid"] in g),
+                                    10.0;pollint=0.05) === :ok
+                    @test timedwait(() -> BW.signal_process!(lone,"chat-a","gone","kill")["status"] == "succeeded",
+                                    10.0;pollint=0.1) === :ok
+                finally
+                    BW.close_process_jobs!(lone)
+                end
+            end
+            @testset "the monitor starts again after it failed" begin
+                flaky = BW.ProcessSupervisor(mktempdir())
+                published = Dict{String,Any}[]
+                failed = Ref(false)
+                # A bug in the monitor's loop, once: publishing the job's output.
+                flaky.publish = function (d)
+                    if !failed[] && occursin("boom",d["output"])
+                        failed[] = true
+                        error("a bug in the monitor")
+                    end
+                    push!(published,d)
+                end
+                BW.start_monitor!(flaky)
+                try
+                    BW.start_process!(flaky,"chat-a",["sh","-c","sleep 0.3; echo boom; sleep 1.5"];
+                        id="flaky",cwd=dir,label="flaky")
+                    # Its end still reaches the server, with nothing asking for it.
+                    @test timedwait(() -> any(d -> d["id"] == "flaky" && d["status"] == "succeeded",published),
+                                    20.0;pollint=0.1) === :ok
+                    @test failed[]
+                    @test !istaskdone(flaky.monitor)
+                finally
+                    flaky.closed = true
+                    wait(flaky.monitor)
+                end
             end
             @testset "bounded logs and cursors" begin
                 start("output","yes 12345678 | head -c 9000000")
@@ -110,7 +165,7 @@
                 recovered = BW.ProcessSupervisor(crashed.directory)
                 try
                     BW.restore_process_jobs!(recovered)
-                    recovered.monitor = @async BW.monitor_processes!(recovered)
+                    BW.start_monitor!(recovered)
                     inspect() = BW.managed_process_request(recovered,"chat-a",Dict("action"=>"status","id"=>"crash"))
                     @test timedwait(() -> inspect()["status"] == "lost",10.0;pollint=0.05) === :ok
                     @test !(crash["pgid"] in BW.process_groups_alive())

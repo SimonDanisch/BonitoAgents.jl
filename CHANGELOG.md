@@ -44,6 +44,17 @@ pieces fit together.
   adapter's notices as notices: they still show in the chat, and the chat stays
   idle. The same held for its other notices, such as an MCP server that did not
   start or a background task the user stopped.
+- Stop and Force kill on a `bt_process`, `bt_sudo` or `bt_ssh` job could leave
+  its taskbar row at "interrupting" or "killing" for good, and jobs that had
+  ended piled up as running. A worker found out that a job ended only through
+  one background check, and when that stopped (a full disk did), no job there
+  ended any more: 45 dead jobs held off its update for 16 hours, and a logged-in
+  `bt_ssh` never became usable for `bt_sudo`. Now every look at a job (the
+  taskbar, `bt_process` status and list, Stop, the update's count) first checks
+  whether its process still runs, and Stop answers once the job has ended, so
+  its row goes at once. The check starts again if it fails, and a full disk no
+  longer fails a Stop. A job that ended by itself just before a Stop is no
+  longer called killed.
 - Workers keep reporting command exits when the job state cannot be saved and
   retry the save when storage is available. The taskbar reconciles jobs on
   reload and reconnect, and unavailable entries can be dismissed.

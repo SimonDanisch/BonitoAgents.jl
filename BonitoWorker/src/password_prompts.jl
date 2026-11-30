@@ -272,6 +272,8 @@ function answer_prompt!(s::ProcessSupervisor, project::AbstractString, id::Abstr
     answer = get(args, "deny", false) === true ? nothing : String(get(args, "secret", ""))
     answer === nothing || !occursin(r"[\n\r\0]", answer) ||
         throw(ArgumentError("an answer is one line"))
+    # A job that ended takes its question with it: no answer goes to a closed socket.
+    settle!(s)
     job = @lock s.lock let
         j = get(s.jobs, process_key(project, id), nothing)
         j === nothing && throw(ArgumentError("no managed process '$id' in this chat"))
@@ -281,7 +283,7 @@ function answer_prompt!(s::ProcessSupervisor, project::AbstractString, id::Abstr
         respond!(j.launch, answer)
         j.record["prompt"] = nothing
         j.record["revision"] += 1
-        save_process_jobs!(s)
+        save_jobs!(s)
         j
     end
     return publish_process!(s, job)
@@ -316,10 +318,13 @@ end
 
 # The ready bt_ssh connection `via` of the same chat.
 function ssh_route(s::ProcessSupervisor, project::AbstractString, via::AbstractString)
+    settle!(s)
     return @lock s.lock let
         j = get(s.jobs, process_key(project, via), nothing)
         j !== nothing && j.launch isa SshLaunch ||
             throw(ArgumentError("no bt_ssh connection '$via' in this chat"))
+        # Logged in since the monitor last looked: open now, not at its next look.
+        observe!(j.launch, j.record) && (j.record["revision"] += 1)
         j.record["status"] in PROCESS_ACTIVE && j.record["ready"] === true ||
             throw(ArgumentError("the bt_ssh connection '$via' is not open"))
         SshSudo(j.launch.ssh, j.launch.control_path, j.record["argv"][end], isempty(s.sudo) ? "sudo" : s.sudo)
