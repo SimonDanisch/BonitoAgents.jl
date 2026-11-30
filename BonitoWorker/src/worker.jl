@@ -296,16 +296,21 @@ end
 # reset; what ran on the old one is reaped already (`link_state!`).
 function connected!(w::Worker, ack::AbstractDict)
     ctrl = WorkerLink.control_channel(w.link)
-    if ctrl === w.control
+    resumed = ctrl === w.control
+    if resumed
         @info "BonitoWorker: link resumed"
     else
         lock(() -> (w.control = ctrl), w.lock)
         Base.errormonitor(@async serve_control(w, ctrl))
         @info "BonitoWorker: registered with server" name = get(ack, "registered_as", w.config.name)
     end
-    # A new task reports each step itself; one under way already is told again.
+    # A new link (a server restart, a deploy) ended every agent on the old one
+    # (`link_state!`), so a new build installs now, before chats start agents
+    # here again: waiting for this worker to fall idle could take forever, as
+    # one open chat or job keeps it from being idle. A new task reports each
+    # step itself; one under way already is told again.
     w.config.update_config === nothing ||
-        schedule_auto_update!(w, get(ack, "update_spec", nothing)) === :started ||
+        schedule_auto_update!(w, get(ack, "update_spec", nothing); immediate = !resumed) === :started ||
         report_update!(w)
     spec = harness_spec_from_wire(get(ack, "harnesses", nothing))
     spec === nothing || schedule_harness_sync!(w, spec)

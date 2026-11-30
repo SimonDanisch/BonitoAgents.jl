@@ -58,6 +58,12 @@ pieces fit together.
 - Workers keep reporting command exits when the job state cannot be saved and
   retry the save when storage is available. The taskbar reconciles jobs on
   reload and reconnect, and unavailable entries can be dismissed.
+- A new server version reached a worker only once nothing ran there, which
+  with one open chat or one job could be never. A server restart ends every
+  agent on its workers anyway, so a worker now installs the new version as soon
+  as it reconnects, before chats start agents there again. The server tells
+  workers that predate this to install then too. Jobs still running there end
+  with the restart.
 - "Queue after current message" waited for the turn to end, with Claude and with
   Codex, and so did messages from other chats. The current releases of both
   adapters can take a message into a running turn, but advertise it in a way

@@ -133,6 +133,24 @@
     @test occursin("waiting for the worker", w.update_message)
     cmd = BT.decode_control(HTTP.WebSockets.receive(BT.WorkerLink.control_channel(worker_link)))
     @test (cmd["type"], cmd["immediate"], cmd["update_spec"]) == ("force_update", true, spec)
+
+    # A worker on a new link has no agents left (its `link_state!`), so an
+    # outdated one that updates itself installs now, not once it is idle: one
+    # open chat or job kept that from happening (2026-11-29, a worker waited 16
+    # hours on 45 dead jobs). Only those: auto-update off, a current worker and
+    # a turn in flight are left alone.
+    current = Dict{String,Any}("auto_update" => true, "update_spec" => wire(spec))
+    for (hello, busy) in ((manual, false), (current, false), (older, true))
+        model.busy_active[] = busy
+        w.update_state = :available
+        BT.update_on_connect!(state, "w1", hello)
+        @test w.update_state === :available
+    end
+    model.busy_active[] = false
+    BT.update_on_connect!(state, "w1", older)
+    @test w.update_state === :requested
+    cmd = BT.decode_control(HTTP.WebSockets.receive(BT.WorkerLink.control_channel(worker_link)))
+    @test (cmd["type"], cmd["immediate"], cmd["update_spec"]) == ("force_update", true, spec)
     BT.close_worker_links!(state)
     BT.WorkerLink.kill!(worker_link, "done")
 end

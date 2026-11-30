@@ -478,6 +478,7 @@ function handle_worker_link(state::ServerState, ws, request)
             worker_run_started!(state, worker_id, info)
             # What its previous run left running dies now (processes.jl).
             Base.errormonitor(@async kill_leftovers!(state, worker_id))
+            Base.errormonitor(@async update_on_connect!(state, worker_id, info))
         end
         # Returning closes the websocket, so stay until the connection ends.
         wait(t)
@@ -1697,6 +1698,23 @@ function force_worker_update!(state::ServerState, worker_id::AbstractString)
         # Not requested after all: the card goes back to what it said.
         before === nothing || set_worker_update!(state, wid, before[1], before[2]; since = before[3])
         rethrow()
+    end
+    return nothing
+end
+
+# A new link ended every agent on the worker (its `link_state!`), so an outdated
+# worker that updates itself installs the new build now, before chats start
+# agents there again. Workers since 2026-11-30 do so by themselves on a new
+# link; one from before waits until it is idle, which one open chat or one job
+# kept it from: after a deploy, a worker waited 16 hours on 45 dead jobs.
+function update_on_connect!(state::ServerState, worker_id::AbstractString, hello::AbstractDict)
+    get(hello, "auto_update", false) === true || return nothing
+    first(worker_update_state(hello, worker_update_spec(state))) === :available || return nothing
+    try
+        force_worker_update!(state, worker_id)
+    catch e
+        (e isa ArgumentError || e isa WorkerUnreachableError) || rethrow()
+        @info "an outdated worker was not updated on connect; it updates once idle" worker_id reason = sprint(showerror, e)
     end
     return nothing
 end
