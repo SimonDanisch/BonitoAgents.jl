@@ -34,28 +34,47 @@ await agent.prompt({sessionId:"s", consume:true}); // ordinary ACP clients need 
 console.log(JSON.stringify({caps:agent.initialize(), sent:agent.sent}));
 """
 
+# An installed npm package: its package.json, and `src` at `file` in it.
+function install_adapter!(root, pkg, file, src; version = "1.0.0", mode = 0o644, meta = Dict{String,Any}())
+    dir = BW.package_dir(root, pkg)
+    mkpath(dirname(joinpath(dir, file)))
+    write(joinpath(dir, "package.json"), JSON.json(merge(Dict{String,Any}("version" => version), meta)))
+    write(joinpath(dir, file), src)
+    Sys.iswindows() || chmod(joinpath(dir, file), mode)
+    return joinpath(dir, file)
+end
+
 @testset "claude-agent-acp: prompt receipts" begin
     patched = BW.patch_prompt_receipts(RECEIPT_FIXTURE)
     @test patched !== nothing
     @test BW.patch_prompt_receipts(patched) === nothing
     @test BW.patch_prompt_receipts(replace(RECEIPT_FIXTURE, "inserted() {}"=>"inserted() { changed(); }")) === nothing
-    mktempdir() do root
-        @test BW.patch_prompt_receipts!(root) === :absent
-        file = joinpath(root, "npm", "node_modules", "@agentclientprotocol", "claude-agent-acp", "dist", "acp-agent.js")
-        mkpath(dirname(file))
-        write(file, RECEIPT_FIXTURE)
-        Sys.iswindows() || chmod(file, 0o751)
-        @test BW.patch_prompt_receipts!(root) === :patched
-        @test BW.patch_prompt_receipts!(root) === :patched
-        Sys.iswindows() || @test filemode(file) & 0o777 == 0o751
-        node = Sys.which("node")
-        if node !== nothing
-            result = JSON.parse(read(`$node --input-type=module -e $(read(file,String))`, String))
-            @test result["caps"]["agentCapabilities"]["_meta"]["promptReceipts"] === true
-            @test result["caps"]["_meta"]["steering"]["idleBehavior"] == "promptRequired"
-            @test only(result["sent"])["method"] == "_bonito/prompt_received"
-            @test only(result["sent"])["params"] == Dict("sessionId"=>"s", "messageId"=>"received")
+    # 0.113 moved the v1 agent into dist/v1; the older layout still patches.
+    for layout in BW.CLAUDE_AGENT_FILES
+        mktempdir() do root
+            @test BW.patch_prompt_receipts!(root) === :absent
+            file = install_adapter!(root, BW.CLAUDE_ACP, layout, RECEIPT_FIXTURE; mode = 0o751)
+            @test BW.claude_agent_file(root) == file
+            @test BW.patch_prompt_receipts!(root) === :patched
+            @test BW.patch_prompt_receipts!(root) === :patched
+            Sys.iswindows() || @test filemode(file) & 0o777 == 0o751
+            node = Sys.which("node")
+            if node !== nothing
+                result = JSON.parse(read(`$node --input-type=module -e $(read(file,String))`, String))
+                @test result["caps"]["agentCapabilities"]["_meta"]["promptReceipts"] === true
+                @test result["caps"]["_meta"]["steering"]["idleBehavior"] == "promptRequired"
+                @test only(result["sent"])["method"] == "_bonito/prompt_received"
+                @test only(result["sent"])["params"] == Dict("sessionId"=>"s", "messageId"=>"received")
+            end
         end
+    end
+    # Installed, but the agent moved somewhere this worker does not know: a
+    # version the caller warns about, not "not installed" (that hid 0.113).
+    mktempdir() do root
+        install_adapter!(root, BW.CLAUDE_ACP, joinpath("dist", "v3", "agent.js"), RECEIPT_FIXTURE)
+        @test BW.claude_agent_file(root) === nothing
+        @test BW.patch_prompt_receipts!(root) === :unchanged
+        @test BW.patch_thinking_tokens!(root) === :unchanged
     end
 end
 
@@ -89,6 +108,71 @@ outcomes.push(await agent.performSteeringRequest(request));
 console.log(JSON.stringify({ capabilities: agent.initialize(), outcomes, started: agent.started }));
 """
 
+# codex-acp 2.12 honours the host-owned idle fallback (its own
+# `tryInjectSteeringRequest`/`parseSessionSteerParams`, reduced), but still
+# advertises only `supported`.
+const PROMPT_REQUIRED_FIXTURE = raw"""
+class Agent {
+  started = 0;
+  initialize() { return { _meta: { steering: {
+        supported: true
+      } } }; }
+  parseSessionSteerParams(params) {
+    const idleBehavior = params["_meta"]?.["steering"]?.["idleBehavior"];
+    return { sessionId: params.sessionId, prompt: params.prompt,
+      ...idleBehavior === "promptRequired" ? { _meta: { steering: { idleBehavior } } } : {} };
+  }
+  async tryInjectSteeringRequest(params) {
+    if (this.active) return { outcome: "injected" };
+    return params._meta?.steering?.idleBehavior === "promptRequired" ? { outcome: "promptRequired", reason: "noRunningTurn" } : null;
+  }
+  async performSteeringRequest(params) {
+    const result = await this.tryInjectSteeringRequest(params);
+    if (result !== null) return result;
+    return await this.startNewTurnFromSteering(params, "message-id", undefined);
+  }
+  async startNewTurnFromSteering(params, clientUserMessageId, reservation) {
+    this.started++;
+    return { outcome: "startedNewTurn" };
+  }
+}
+const agent = new Agent();
+const caps = agent.initialize();
+// What `AgentClientProtocol.steer!` sends for an advertised "promptRequired".
+const request = agent.parseSessionSteerParams({ sessionId: "s", prompt: [],
+  ...caps._meta.steering.idleBehavior === "promptRequired" ? { _meta: { steering: { idleBehavior: "promptRequired" } } } : {} });
+const outcomes = [];
+agent.active = true;
+outcomes.push(await agent.performSteeringRequest(request));
+agent.active = false; // the turn ended before the steer arrived
+outcomes.push(await agent.performSteeringRequest(request));
+console.log(JSON.stringify({ capabilities: caps, outcomes, started: agent.started }));
+"""
+
+@testset "codex-acp: promptRequired steering" begin
+    patched = BW.patch_active_steering(PROMPT_REQUIRED_FIXTURE)
+    @test patched !== nothing
+    @test count(BW.PROMPT_REQUIRED_MARK, patched) == 1
+    @test !occursin(BW.ACTIVE_STEERING_PATCH_MARK, patched)
+    mktempdir() do root
+        file = install_adapter!(root, BW.CODEX_ACP, joinpath("dist", "index.js"), PROMPT_REQUIRED_FIXTURE)
+        @test BW.patch_active_steering!(root) === :patched
+        once = read(file, String)
+        @test BW.patch_active_steering!(root) === :patched
+        @test read(file, String) == once
+        node = Sys.which("node")
+        if node !== nothing
+            result = JSON.parse(read(`$node --input-type=module -e $once`, String))
+            @test result["capabilities"]["_meta"]["steering"]["idleBehavior"] == "promptRequired"
+            @test [x["outcome"] for x in result["outcomes"]] == ["injected", "promptRequired"]
+            @test result["started"] == 0
+            # Unpatched, the same race starts a turn the client never hears end.
+            unpatched = JSON.parse(read(`$node --input-type=module -e $PROMPT_REQUIRED_FIXTURE`, String))
+            @test unpatched["started"] == 1
+        end
+    end
+end
+
 @testset "codex-acp: active-only steering" begin
     patched = BW.patch_active_steering(STEERING_FIXTURE)
     @test patched !== nothing
@@ -97,15 +181,11 @@ console.log(JSON.stringify({ capabilities: agent.initialize(), outcomes, started
     @test BW.patch_active_steering(replace(STEERING_FIXTURE, "parseSessionSteerParams" => "parseOther")) === nothing
     mktempdir() do root
         @test BW.patch_active_steering!(root) === :absent
-        file = joinpath(root, "npm", "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")
         # Reproduce npm's actual launch path, rather than running the source
         # through `node -e` (which cannot detect a missing executable bit).
-        source = "#!/usr/bin/env node\n" * STEERING_FIXTURE
-        mkpath(dirname(file)); write(file, source)
-        package = dirname(dirname(file))
-        write(joinpath(package, "package.json"), JSON.json(Dict("type" => "module",
-            "bin" => Dict("codex-acp" => "dist/index.js"))))
-        Sys.iswindows() || chmod(file, 0o751)
+        file = install_adapter!(root, BW.CODEX_ACP, joinpath("dist", "index.js"),
+            "#!/usr/bin/env node\n" * STEERING_FIXTURE; mode = 0o751,
+            meta = Dict{String,Any}("type" => "module", "bin" => Dict("codex-acp" => "dist/index.js")))
         @test BW.patch_active_steering!(root) === :patched
         Sys.iswindows() || @test filemode(file) & 0o777 == 0o751
         @test BW.patch_active_steering!(root) === :patched
@@ -195,18 +275,18 @@ console.log(JSON.stringify(sent));
     @test BW.patch_thinking_tokens(replace(fixture, "let lastAssistantTotalUsage" => "let usage")) === nothing
 
     @testset "on an install: once, and never again" begin
-        root = mktempdir()
-        dist = mkpath(joinpath(root, "npm", "node_modules", "@agentclientprotocol", "claude-agent-acp", "dist"))
-        @test BW.patch_thinking_tokens!(root) == :absent
-        write(joinpath(dist, "acp-agent.js"), fixture)
-        Sys.iswindows() || chmod(joinpath(dist, "acp-agent.js"), 0o640)
-        @test BW.patch_thinking_tokens!(root) == :patched
-        Sys.iswindows() || @test filemode(joinpath(dist, "acp-agent.js")) & 0o777 == 0o640
-        once = read(joinpath(dist, "acp-agent.js"), String)
-        @test BW.patch_thinking_tokens!(root) == :patched
-        @test read(joinpath(dist, "acp-agent.js"), String) == once
-        write(joinpath(dist, "acp-agent.js"), "export const unrelated = 1;\n")
-        @test BW.patch_thinking_tokens!(root) == :unchanged
+        for layout in BW.CLAUDE_AGENT_FILES
+            root = mktempdir()
+            @test BW.patch_thinking_tokens!(root) == :absent
+            file = install_adapter!(root, BW.CLAUDE_ACP, layout, fixture; mode = 0o640)
+            @test BW.patch_thinking_tokens!(root) == :patched
+            Sys.iswindows() || @test filemode(file) & 0o777 == 0o640
+            once = read(file, String)
+            @test BW.patch_thinking_tokens!(root) == :patched
+            @test read(file, String) == once
+            write(file, "export const unrelated = 1;\n")
+            @test BW.patch_thinking_tokens!(root) == :unchanged
+        end
     end
 
     node = Sys.which("node")

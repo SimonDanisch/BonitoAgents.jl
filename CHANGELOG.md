@@ -39,10 +39,15 @@ pieces fit together.
 - Workers keep reporting command exits when the job state cannot be saved and
   retry the save when storage is available. The taskbar reconciles jobs on
   reload and reconnect, and unavailable entries can be dismissed.
-- The progress card shows a separate row for each job, with live jobs first and
-  individual dismiss controls. Running jobs reconnect after a relay restart
-  even when their progress has not changed.
-
+- "Queue after current message" waited for the turn to end, with Claude and with
+  Codex, and so did messages from other chats. The current releases of both
+  adapters can take a message into a running turn, but advertise it in a way
+  BonitoAgents does not accept, and the worker's patches that add the rest no
+  longer applied: claude-agent-acp 0.113 moved its code (which also lost the
+  thinking-progress estimate), and codex-acp 2.12 rewrote its steering. The
+  worker patches both again. An adapter it cannot patch is now reported in the
+  worker's log, and the queued message says right away that it waits for the
+  turn to end.
 - Stop while Claude was still writing a tool call (its card said pending) left
   the chat busy: the call's closing frame, sent after the reply had ended, counted
   as the start of the agent's own work, and nothing ended that. Every later Stop
@@ -69,6 +74,16 @@ pieces fit together.
   last 200 messages, which is all the server needs to pick up what happened
   elsewhere; a session that went on elsewhere for longer is loaded whole, once.
   The same for every agent. Workers that haven't been updated yet send it whole.
+- The progress card headlined the oldest running job, which could be a dead one
+  (its process gone without a final report), and squeezed the live job into an
+  unlabelled line below, with one "Dismiss" for whichever was on top. Its top line
+  is now the chat's progress as a whole (the mean of all running jobs, one
+  job's own numbers when only one runs), and each job is a row with its own
+  count, bar, status and ✕ to remove it, live jobs first.
+- A job whose reporting connection dropped (a server or worker restart) showed
+  "Disconnected" until its computation reported again, like a dead job. A
+  running job now repeats its state every few seconds, so it reconnects by
+  itself, and "Disconnected" means its process is gone.
 - A request to a worker behind a busy connection (a chat's history replay over a
   slow uplink) failed after 5 s with "worker may be offline or stuck". It waits
   longer by the connection's measured round trip now, and says whether the

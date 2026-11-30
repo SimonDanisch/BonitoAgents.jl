@@ -224,15 +224,15 @@ function sync_harnesses!(spec::HarnessSpec; root::AbstractString = harness_root(
         npm(root, nodedir, `install --prefix $prefix $pkg@$target`, "installing $(pkg)@$(target)"; log)
     end
     # What a release cannot do yet (adapter_patches.jl), on whatever is installed.
-    if haskey(spec.packages, "@agentclientprotocol/claude-agent-acp")
+    if haskey(spec.packages, CLAUDE_ACP)
         patch_prompt_receipts!(root) == :unchanged &&
-            @warn "BonitoWorker: this claude-agent-acp cannot report prompt receipts; mid-turn messages wait until completion" version = installed_version(root, "@agentclientprotocol/claude-agent-acp")
+            @warn "BonitoWorker: this claude-agent-acp cannot report prompt receipts; mid-turn messages wait until completion" version = installed_version(root, CLAUDE_ACP)
         patch_thinking_tokens!(root) == :unchanged &&
-            @warn "BonitoWorker: this claude-agent-acp has no spot for the thinking-progress patch; its chats show no thinking estimate" version = installed_version(root, "@agentclientprotocol/claude-agent-acp")
+            @warn "BonitoWorker: this claude-agent-acp has no spot for the thinking-progress patch; its chats show no thinking estimate" version = installed_version(root, CLAUDE_ACP)
     end
-    if haskey(spec.packages, "@agentclientprotocol/codex-acp")
+    if haskey(spec.packages, CODEX_ACP)
         patch_active_steering!(root) == :unchanged &&
-            @warn "BonitoWorker: this codex-acp cannot accept the active-only steering patch; mid-turn messages wait until completion" version = installed_version(root, "@agentclientprotocol/codex-acp")
+            @warn "BonitoWorker: this codex-acp cannot accept the steering patch; mid-turn messages wait until completion" version = installed_version(root, CODEX_ACP)
     end
     foreach(pkg -> repair_package_bins!(root, pkg), keys(spec.packages))
     return installed_harnesses(root, keys(spec.packages))

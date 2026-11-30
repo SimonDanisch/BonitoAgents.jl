@@ -259,13 +259,10 @@ function enqueue_message!(model, msg; images, mode, origin = nothing)
     entry.status === :held || wake_outbox!(s)
     # Steering and acknowledged prompt queueing are safe during a quiet tool
     # call too. Waiting for output can strand input behind a voluntary wait.
-    c = client(s.agent)
-    if entry.status === :waiting && mode === :next && c !== nothing &&
-            (get(c.session_result, "bonitoActiveSteering", false) ||
-             (get(c.session_result, "bonitoPromptQueueing", false) &&
-              get(c.session_result, "bonitoPromptReceipts", false)))
+    # An agent that can do neither has the message say so now, not at its
+    # next output (`deliver_boundary_message!` turns it into a "when done").
+    entry.status === :waiting && mode === :next && client(s.agent) !== nothing &&
         Base.errormonitor(@async deliver_boundary_message!(s))
-    end
     return nothing
 end
 

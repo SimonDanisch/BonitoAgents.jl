@@ -1,0 +1,43 @@
+# The agent adapters as a worker installs them: the newest claude-agent-acp and
+# codex-acp from npm, patched by BonitoWorker (adapter_patches.jl), started and
+# asked for an ACP `initialize`, which needs no login.
+#
+# A worker installs "latest" on every sync, so an upstream release can break the
+# patches without a commit here. claude-agent-acp 0.113 moved its agent file and
+# codex-acp 2.12 rewrote its steering: "Queue after current message" then waited
+# for the turn to end, and nothing failed. Hence a daily run, besides the PRs that
+# change the worker. Kept out of tests.yml: a schedule there would run the whole
+# suite, and its `paths` filter would apply to every job.
+name: Agent adapters
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  pull_request:
+    paths:
+      - 'BonitoWorker/**'
+      - 'AgentProviders/**'
+      - '.github/workflows/adapters.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: adapters-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  adapters:
+    name: adapter patches on the latest releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.12'
+      - uses: julia-actions/cache@v2
+      - name: Resolve BonitoWorker's test env
+        run: julia --project=BonitoWorker/test -e 'using Pkg; Pkg.instantiate()'
+      - name: Patches against fixtures of the adapters' code
+        run: julia --project=BonitoWorker/test BonitoWorker/test/test_adapter_patches.jl
+      - name: The latest adapters, installed, patched and started
+        run: julia --project=BonitoWorker/test BonitoWorker/test/test_managed_adapters.jl

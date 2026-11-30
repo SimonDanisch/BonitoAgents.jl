@@ -49,10 +49,13 @@ end
         adapter = joinpath(stage,"adapter")
         cp(package,adapter)
         symlink(dirname(dirname(package)),joinpath(stage,"node_modules"))
-        file = joinpath(adapter,"dist","acp-agent.js")
-        patched = BonitoWorker.patch_prompt_receipts(read(file,String))
-        patched === nothing && error("Installed adapter cannot expose delivery capabilities")
-        write(file,patched)
+        file = first(f for f in joinpath.(adapter, BonitoWorker.CLAUDE_AGENT_FILES) if isfile(f))
+        src = read(file,String)
+        if !occursin(BonitoWorker.PROMPT_RECEIPT_PATCH_MARK, src)   # a worker's install is patched already
+            patched = BonitoWorker.patch_prompt_receipts(src)
+            patched === nothing && error("Installed adapter cannot expose delivery capabilities")
+            write(file,patched)
+        end
         s = TK.dev_server(; mock=false, agent_bin=joinpath(adapter,"dist","index.js"))
         pane = "document.querySelector('.bt-chatpane[aria-hidden=false]')"
         says(t) = "[...$pane.querySelectorAll('.bt-agent-msg')].some(e=>e.textContent.includes($(repr(t))))"
@@ -86,8 +89,14 @@ end
             TK.send_message(s, "Acknowledge this correction immediately with exactly CLAUDE_COMMAND_STEERED. " *
                 "Leave the existing command alone; do not start or cancel any other work. " *
                 "Do not reply CLAUDE_COMMAND_ORIGINAL.")
-            @test TK.wait_for(s, "correction reaches Claude while the foreground command is running",
-                says("CLAUDE_COMMAND_STEERED"); timeout=20)
+            sent = time()
+            running = "[...$pane.querySelectorAll('.bt-tool-msg')].some(e=>!e.dataset.toolFinished && /python|sleep/i.test(e.textContent))"
+            @test TK.wait_for(s, "correction joins the turn while the foreground command is running",
+                "!$pane.querySelector('.bt-queue-item') && $running && " *
+                "[...$pane.querySelectorAll('.bt-user-msg')].some(e=>e.textContent.includes('CLAUDE_COMMAND_STEERED'))"; timeout=20)
+            @test TK.wait_for(s, "Claude answers the correction",
+                says("CLAUDE_COMMAND_STEERED"); timeout=60)
+            @info "steered answer during a foreground command" seconds=round(time()-sent; digits=1) command_still_running=TK.eval_js(s, running)
             @test TK.eval_js(s, "!($(says("CLAUDE_COMMAND_ORIGINAL"))) && !$pane.querySelector('.bt-queue-item')")
             @test TK.wait_for(s, "the steered command turn settles",
                 "!$pane.querySelector('.bt-busy-active')"; timeout=60)

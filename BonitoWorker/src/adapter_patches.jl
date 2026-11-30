@@ -14,12 +14,59 @@
 # names of recent versions only where they exist, and a failure in it is logged
 # by the adapter instead of ending the agent's message loop.
 
+const CLAUDE_ACP = "@agentclientprotocol/claude-agent-acp"
+const CODEX_ACP = "@agentclientprotocol/codex-acp"
+
+# The module serving ACP v1, the protocol our client speaks: claude-agent-acp
+# moved it into `dist/v1/` in 0.113 (next to a v2 agent).
+const CLAUDE_AGENT_FILES = (joinpath("dist", "v1", "acp-agent.js"), joinpath("dist", "acp-agent.js"))
+
+"""
+    claude_agent_file(root = harness_root()) -> Union{String,Nothing}
+
+The installed claude-agent-acp's ACP v1 agent module, the file its patches change;
+`nothing` when there is none at a known place.
+"""
+function claude_agent_file(root::AbstractString = harness_root())
+    dir = package_dir(root, CLAUDE_ACP)
+    i = findfirst(f -> isfile(joinpath(dir, f)), CLAUDE_AGENT_FILES)
+    return i === nothing ? nothing : joinpath(dir, CLAUDE_AGENT_FILES[i])
+end
+
+"""
+    patch_installed!(patch, root, pkg, files, marks) -> Symbol
+
+Apply `patch` (source → patched source, or `nothing` where it does not fit) to the
+first of `files` (relative to the package) that the installed `pkg` has, in place
+and keeping the file's mode. `:patched` (now, or already: a source with one of
+`marks`), `:unchanged` (no such file, or the patch does not fit this version), or
+`:absent` (the package is not installed). A file moved by a new release is
+`:unchanged`, which the caller warns about, never `:absent`.
+"""
+function patch_installed!(patch, root::AbstractString, pkg::AbstractString, files, marks)
+    installed_version(root, pkg) === nothing && return :absent
+    dir = package_dir(root, pkg)
+    i = findfirst(f -> isfile(joinpath(dir, f)), files)
+    i === nothing && return :unchanged
+    file = joinpath(dir, files[i])
+    src = read(file, String)
+    any(mark -> occursin(mark, src), marks) && return :patched
+    patched = patch(src)
+    patched === nothing && return :unchanged
+    tmp = file * ".partial"
+    write(tmp, patched)
+    # codex-acp's index.js is also npm's executable entry point: keep +x.
+    chmod(tmp, filemode(file) & 0o777)
+    mv(tmp, file; force = true)
+    return :patched
+end
+
 const THINKING_PATCH_MARK = "/* bonitoworker: thinking_tokens */"
 
 """
     patch_thinking_tokens(src) -> Union{String,Nothing}
 
-`src`, claude-agent-acp's `dist/acp-agent.js`, with `thinking_tokens` forwarded
+`src`, claude-agent-acp's agent module (`claude_agent_file`), with `thinking_tokens` forwarded
 as a `usage_update`, or `nothing` when this version has not exactly the spot the
 patch replaces, or not the names it needs.
 """
@@ -72,26 +119,33 @@ Patch the installed claude-agent-acp under `root` (see `patch_thinking_tokens`):
 `:patched` (now, or already), `:unchanged` (this version has no spot for it), or
 `:absent` (not installed).
 """
-function patch_thinking_tokens!(root::AbstractString = harness_root())
-    file = joinpath(package_dir(root, "@agentclientprotocol/claude-agent-acp"), "dist", "acp-agent.js")
-    isfile(file) || return :absent
-    src = read(file, String)
-    occursin(THINKING_PATCH_MARK, src) && return :patched
-    patched = patch_thinking_tokens(src)
-    patched === nothing && return :unchanged
-    tmp = file * ".partial"
-    write(tmp, patched)
-    chmod(tmp, filemode(file) & 0o777)
-    mv(tmp, file; force = true)
-    return :patched
+patch_thinking_tokens!(root::AbstractString = harness_root()) =
+    patch_installed!(patch_thinking_tokens, root, CLAUDE_ACP, CLAUDE_AGENT_FILES, (THINKING_PATCH_MARK,))
+
+# Steering into a running turn must never start an untracked turn when it races
+# the turn's end: the client hears no end of that one on ACP v1. Both adapters
+# can hand the message back instead (`_meta.steering.idleBehavior =
+# "promptRequired"`, then the client sends an ordinary prompt), but advertise
+# only `steering: { supported: true }`. Advertise what the source honours.
+const PROMPT_REQUIRED_MARK = "/* bonitoworker: promptRequired steering */"
+
+function advertise_prompt_required(src::AbstractString)
+    steering = r"steering:\s*\{\s*supported:\s*true\s*,?\s*\}"
+    occursin("params._meta?.steering?.idleBehavior === \"promptRequired\"", src) &&
+        length(collect(eachmatch(steering, src))) == 1 || return nothing
+    return replace(src, steering =>
+        "steering: { supported: true, idleBehavior: \"promptRequired\" $PROMPT_REQUIRED_MARK }"; count = 1)
 end
 
 # codex-acp's steering fallback starts a new turn without reporting its end on
-# ACP v1. Until upstream offers active-only steering, add that optional guard
-# at its existing fallback. The original prompt still owns turn completion.
+# ACP v1. Releases that honour `promptRequired` (2.12) only need that advertised;
+# older ones get an optional active-only guard at their existing fallback. The
+# original prompt still owns turn completion either way.
 const ACTIVE_STEERING_PATCH_MARK = "/* bonitoworker: active-only steering */"
 
 function patch_active_steering(src::AbstractString)
+    advertised = advertise_prompt_required(src)
+    advertised === nothing || return advertised
     capability = r"steering:\s*\{\s*supported:\s*true\s*\}"
     parser = r"(?s)(parseSessionSteerParams\(params\)\s*\{.*?return\s*\{\s*sessionId,\s*prompt)(\s*\};\s*\})"
     fallback = "return await this.startNewTurnFromSteering(params);"
@@ -106,20 +160,9 @@ function patch_active_steering(src::AbstractString)
         count = 1)
 end
 
-function patch_active_steering!(root::AbstractString = harness_root())
-    file = joinpath(package_dir(root, "@agentclientprotocol/codex-acp"), "dist", "index.js")
-    isfile(file) || return :absent
-    src = read(file, String)
-    occursin(ACTIVE_STEERING_PATCH_MARK, src) && return :patched
-    patched = patch_active_steering(src)
-    patched === nothing && return :unchanged
-    tmp = file * ".partial"
-    write(tmp, patched)
-    # index.js is also npm's executable entry point; replacing it must keep +x.
-    chmod(tmp, filemode(file) & 0o777)
-    mv(tmp, file; force = true)
-    return :patched
-end
+patch_active_steering!(root::AbstractString = harness_root()) =
+    patch_installed!(patch_active_steering, root, CODEX_ACP, (joinpath("dist", "index.js"),),
+                     (ACTIVE_STEERING_PATCH_MARK, PROMPT_REQUIRED_MARK))
 
 # ACP v1's prompt response arrives at completion, while writing a queued prompt
 # says nothing about whether Claude consumed it. Reuse the adapter's existing
@@ -137,27 +180,10 @@ function patch_prompt_receipts(src::AbstractString)
         "if (typeof id === \"string\") this.client.extNotification(\"_bonito/prompt_received\", " *
         "{ sessionId: params.sessionId, messageId: id }).catch(error => " *
         "this.logger.error(\"Prompt receipt failed:\", error));\n}"; count=1)
-    # This adapter already supports a host-owned idle fallback, but advertises
-    # only `supported`. Expose its existing option so the shared client can use
-    # real mid-turn steering rather than a low-priority ordinary prompt.
-    steering = r"steering:\s*\{\s*supported:\s*true\s*,?\s*\}"
-    if occursin("params._meta?.steering?.idleBehavior === \"promptRequired\"", src) &&
-       length(collect(eachmatch(steering, src))) == 1
-        patched = replace(patched, steering => "steering: { supported: true, idleBehavior: \"promptRequired\" }"; count=1)
-    end
-    return patched
+    # Real mid-turn steering rather than a low-priority ordinary prompt, where
+    # this version has the host-owned idle fallback.
+    return something(advertise_prompt_required(patched), patched)
 end
 
-function patch_prompt_receipts!(root::AbstractString = harness_root())
-    file = joinpath(package_dir(root, "@agentclientprotocol/claude-agent-acp"), "dist", "acp-agent.js")
-    isfile(file) || return :absent
-    src = read(file, String)
-    occursin(PROMPT_RECEIPT_PATCH_MARK, src) && return :patched
-    patched = patch_prompt_receipts(src)
-    patched === nothing && return :unchanged
-    tmp = file * ".partial"
-    write(tmp, patched)
-    chmod(tmp, filemode(file) & 0o777)
-    mv(tmp, file; force=true)
-    return :patched
-end
+patch_prompt_receipts!(root::AbstractString = harness_root()) =
+    patch_installed!(patch_prompt_receipts, root, CLAUDE_ACP, CLAUDE_AGENT_FILES, (PROMPT_RECEIPT_PATCH_MARK,))
