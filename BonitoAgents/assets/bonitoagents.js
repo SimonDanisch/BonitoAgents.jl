@@ -3349,7 +3349,20 @@ class BonitoChat {
                        ?? window.innerWidth;
             this.taskbarEl.classList.toggle('bt-todo-collapsed',
                 storedTodo != null ? storedTodo === '1' : paneW < 660);
+            // The whole bar hidden behind its count capsule (phones only, see
+            // `.bt-taskbar-toggle`), also kept browser-wide.
+            const tasksHidden = storage.get('bt-taskbar-hidden') === '1';
+            this.taskbarEl.classList.toggle('bt-taskbar-hidden', tasksHidden);
+            this.taskbarEl.querySelector('.bt-taskbar-toggle')
+                ?.setAttribute('aria-expanded', String(!tasksHidden));
             this.onTaskbarClick = (ev) => {
+                const tasksToggle = ev.target.closest('.bt-taskbar-toggle');
+                if (tasksToggle) {
+                    const h = this.taskbarEl.classList.toggle('bt-taskbar-hidden');
+                    tasksToggle.setAttribute('aria-expanded', String(!h));
+                    storage.set('bt-taskbar-hidden', h ? '1' : '0');
+                    return;
+                }
                 if (ev.target.closest('.bt-taskbar-todo-toggle')) {
                     const c = this.taskbarEl.classList.toggle('bt-todo-collapsed');
                     storage.set('bt-todo-collapsed', c ? '1' : '0');
@@ -4222,8 +4235,8 @@ class BonitoChat {
                 this.sendMode = modeOption.dataset.sendMode;
                 const trigger = this.app.querySelector('.bt-send-mode-trigger');
                 trigger.querySelector('.bt-send-mode-label').textContent =
-                    {done: 'Queue when done', next: 'Queue after message', interrupt: 'Interrupt + send'}[this.sendMode];
-                trigger.title = modeOption.textContent;
+                    modeOption.querySelector('.bt-send-mode-name').textContent;
+                trigger.title = modeOption.title;
                 trigger.setAttribute('aria-label', trigger.title);
                 trigger.setAttribute('aria-expanded', 'false');
                 modeMenu.hidden = true;
@@ -4804,7 +4817,7 @@ class BonitoChat {
         }
         // What is in the composer now: typing went on while files uploaded.
         this.comm.notify({type: 'send', text: this.textInput.value, attachments: payload,
-                          mode: this.sendMode || 'done'});
+                          mode: this.sendMode || 'next'});
         // Clear the local input immediately. We don't wait for any
         // server ack — the textarea content is already encoded on the
         // wire, Julia will surface errors (e.g. attachment rejection)

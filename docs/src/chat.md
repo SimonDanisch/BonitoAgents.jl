@@ -47,13 +47,20 @@ go. Home and End jump to the first and the last message.
   feed inside the parent pill, including output that arrives *between* turns
   from background subagents.
 
+On a phone or touch screen the taskbar starts with a capsule that counts its
+tasks ("3 tasks"). Tap it to hide every row, so the chat is free again; tap it
+once more to show them. The browser remembers the choice.
+
 While a turn streams, the view follows the newest message; scroll up and it
 stops following, with a "move to bottom" control and an unread indicator until
 you return. Sending is never blocked: messages typed during an agent restart
 or reconnect are queued rather than dropped.
 
-**Queue after message** sends input into a running agent when it supports
-steering or acknowledged prompt queueing. With receipts, the message stays in
+A message typed while the agent works is queued. The button left of Stop picks
+when it goes: **Queue in between** (the default) sends it after the agent's
+current step, without stopping the turn, when the agent supports steering or
+acknowledged prompt queueing. **Queue when done** waits for the whole turn. To
+interrupt, press Stop and send. With receipts, the message stays in
 the outbox until the agent confirms it was consumed. Stop can discard input
 still waiting inside an adapter: an unconfirmed message stays paused in the
 queue, including after reload, with **Queue again** and **Remove** actions.
