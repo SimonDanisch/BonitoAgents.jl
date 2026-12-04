@@ -239,6 +239,46 @@ function Client(cwd::String, handler::Handler = FSRequestHandler(cwd);
     end
 end
 
+"""
+    Client(transport, cwd, handler; mcp_servers = MCPServer[], fs = true) -> Client
+
+Open a session in `cwd` with the agent on the other end of `transport` (any
+`Transport`: a worker's WebSocket, or one an embedder defines, e.g. over a
+sandboxed subprocess).
+
+`fs = false` does not offer the client's file system to the agent: it reads
+and writes files itself. That is what a sandboxed agent needs, since requests
+over `fs/*` would run in this process, outside the sandbox.
+
+Any setup failure closes the connection and rethrows, so a wedged agent never
+leaves a session half open.
+"""
+function Client(transport::Transport, cwd::AbstractString, handler::Handler;
+                mcp_servers::Vector{MCPServer} = MCPServer[], fs::Bool = true)
+    conn = Connection(transport, handler)
+    try
+        send_request(conn, "initialize", Dict(
+            "protocolVersion"    => 1,
+            "clientCapabilities" => Dict(
+                "fs" => Dict{String,Any}("readTextFile" => fs, "writeTextFile" => fs)
+            ),
+            "clientInfo" => Dict{String,Any}("name" => "AgentClientProtocol.jl", "version" => "0.1.0")
+        ), SETUP_TIMEOUT_SECONDS)
+        mcp_list = [Dict{String,Any}("name"    => s.name,
+                         "command" => s.command,
+                         "args"    => s.args,
+                         "env"     => [Dict{String,Any}("name" => k, "value" => v) for (k,v) in s.env])
+                    for s in mcp_servers]
+        result = send_request(conn, "session/new",
+                              Dict{String,Any}("cwd" => String(cwd), "mcpServers" => mcp_list),
+                              SETUP_TIMEOUT_SECONDS)
+        return Client(conn, result["sessionId"], String(cwd), _result_dict(result))
+    catch e
+        close(conn)
+        rethrow()
+    end
+end
+
 # One attached image for a multimodal prompt.
 #   data:     raw bytes (will be base64-encoded for transport)
 #   mime:     e.g. "image/png", "image/jpeg"
