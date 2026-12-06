@@ -6,7 +6,7 @@
     state = BT.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
     p = BT.ProjectInfo("workflow", "project", "worker", "/server/project", "/worker/project", BT.now(BT.UTC))
     state.projects[][p.id] = p
-    BT.set_global_agents_md!(state, "Keep render outputs in ./renders.")
+    BT.store_rule_doc!(state.db, "server", "", "Keep render outputs in ./renders."; by = "test")
     env = BT.mcp_env(state, p.id)
     briefing = env["BONITOAGENTS_INSTRUCTIONS"]
     @test briefing == BT.agents_prompt_appendix(state, p.id)
@@ -35,7 +35,7 @@
     end
 
     # A later session receives edited instructions, rather than a stale copy.
-    BT.set_global_agents_md!(state, "Keep render outputs in ./new-renders.")
+    BT.store_rule_doc!(state.db, "server", "", "Keep render outputs in ./new-renders."; by = "test")
     @test occursin("./new-renders", BT.mcp_env(state, p.id)["BONITOAGENTS_INSTRUCTIONS"])
     @test !haskey(env, "BONITOAGENTS_DEV_TOOLS")
 end

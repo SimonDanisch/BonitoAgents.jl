@@ -1722,6 +1722,61 @@ function kill_proc!(proc)
     return nothing
 end
 
+# The rule files of a project's packages
+"""
+    rule_files(root; max_bytes = 16_384) -> Vector{Dict}
+
+The rule file of every package the project at `root` develops in `dev/`:
+`dev/<package>/AGENTS.md`, else its `CLAUDE.md`, each cut at `max_bytes`, as
+`{package, file, text, truncated}`. None for a project without `dev/`.
+"""
+function rule_files(root::AbstractString; max_bytes::Int = 16_384)
+    dev = joinpath(root, "dev")
+    files = Dict{String,Any}[]
+    isdir(dev) || return files
+    for package in sort!(readdir(dev))
+        isdir(joinpath(dev, package)) || continue
+        i = findfirst(f -> isfile(joinpath(dev, package, f)), ("AGENTS.md", "CLAUDE.md"))
+        i === nothing && continue
+        file = ("AGENTS.md", "CLAUDE.md")[i]
+        bytes = open(io -> read(io, max_bytes + 1), joinpath(dev, package, file))
+        kept = bytes[1:min(end, max_bytes)]
+        # A cut mid-character leaves a partial character at the end.
+        while !isempty(kept) && !isvalid(String(copy(kept)))
+            pop!(kept)
+        end
+        push!(files, Dict{String,Any}("package" => package, "file" => file,
+                                      "text" => String(kept), "truncated" => length(bytes) > max_bytes))
+    end
+    return files
+end
+
+"""
+Respond to `{type:"rule_files", request_id, root}` with `rule_files(root)`, which
+the server puts into the instructions of the chat's agent when its session starts:
+
+    {type: "rule_files_response", request_id, files: [{package, file, text, truncated}, …]}
+
+A file that cannot be read: `{type: "rule_files_response", request_id, error}`.
+"""
+function handle_rule_files(ws, cmd::AbstractDict)
+    request_id = String(get(cmd, "request_id", ""))
+    response = try
+        Dict{String,Any}("type" => "rule_files_response", "request_id" => request_id,
+                         "files" => rule_files(String(get(cmd, "root", ""))))
+    catch e
+        e isa Base.IOError || e isa SystemError || rethrow()
+        Dict{String,Any}("type" => "rule_files_response", "request_id" => request_id,
+                         "error" => sprint(showerror, e))
+    end
+    try
+        send_control(ws, response)
+    catch e
+        @warn "rule_files response failed" exception = e
+    end
+    return nothing
+end
+
 # Filesystem listing RPC
 """
 Respond to `{type:"list_dir", request_id, path}` — used by the dashboard's

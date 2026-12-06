@@ -1708,34 +1708,6 @@ const DashboardStyles = Bonito.Styles(
     CSS(".bt-install-copy:hover",
         "background" => "rgba(255,255,255,0.12)"),
 
-    # ── Global agent instructions (AGENTS.md) editor ─────────────────────────
-    CSS(".bt-agents-hint",
-        "font-size" => "var(--bw-font-size-sm)", "color" => "var(--bw-text-muted)",
-        "line-height" => "1.5"),
-    CSS(".bt-agents-textarea",
-        "width" => "100%", "box-sizing" => "border-box",
-        "padding" => "10px 12px",
-        "border" => "1px solid var(--bw-border-strong)",
-        "border-radius" => "var(--bw-radius-sm)",
-        "background" => "var(--bw-bg-panel)",
-        "color" => "var(--bw-text)",
-        "font-family" => "ui-monospace, SFMono-Regular, Menlo, monospace",
-        "font-size" => "var(--bw-font-size-ui)", "line-height" => "1.5",
-        "resize" => "vertical",
-        "outline" => "none",
-        "transition" => "border-color 120ms, box-shadow 120ms"),
-    CSS(".bt-agents-textarea:focus",
-        "border-color" => "var(--bw-accent)",
-        "box-shadow" => "0 0 0 3px rgba(59,130,246,0.18)"),
-    CSS(".bt-agents-actions",
-        "display" => "flex", "align-items" => "center", "gap" => "10px",
-        "justify-content" => "flex-end"),
-    CSS(".bt-agents-status",
-        "font-size" => "var(--bw-font-size-sm)", "color" => "var(--bw-text-muted)",
-        "flex" => "1 1 auto", "min-width" => "0",
-        "overflow" => "hidden", "text-overflow" => "ellipsis",
-        "white-space" => "nowrap"),
-
     # ── Responsive ───────────────────────────────────────────────────────────
     # Below ~560px is the "phone" branch. Each rule pairs with a non-mobile
     # default; the comment names which layout we're switching FROM →
@@ -2457,7 +2429,7 @@ function settings_dom(session::Bonito.Session, state::ServerState;
                 copy_ui.button),
             debug_section(session, state, current_view);
             class = "bt-card bt-settings"),
-        agents_md_section(session, state),
+        rules_settings_section(session, state),
         page_phase(() -> shares_section(session, state), :shares),
         # Your account behind the proxy; accounts, invites and agent adapter
         # versions for admins.
@@ -2612,48 +2584,6 @@ function copy_project_controls(session::Bonito.Session, state::ServerState, busy
             class = "bt-form")
     end
     return (; button = DOM.div(button, shown_error(false); class = "bt-copy-project"), modal = form)
-end
-
-"""
-    agents_md_section(session, state)
-
-The global agent instructions (state_dir/AGENTS.md), included in the MCP
-briefing and Claude's native system-prompt append. Read at session bring-up,
-so a save applies to new or restarted agent sessions.
-"""
-function agents_md_section(session::Bonito.Session, state::ServerState)
-    status = Observable("")
-    saved  = Observable{Union{Nothing,String}}(nothing)
-    on(session, saved) do txt
-        txt === nothing && return
-        try
-            set_global_agents_md!(state, txt)
-            safe_set!(status, "saved · applies to chats opened from now on")
-        catch e
-            @warn "AGENTS.md save failed" exception = e
-            safe_set!(status, "save failed: $(sprint(showerror, e))")
-        end
-    end
-    return DOM.div(
-        DOM.div(DOM.h2("Agent instructions"); class = "bt-section"),
-        DOM.div(
-            DOM.div("Shared instructions for every worker, applied when an agent session " *
-                    "starts or restarts alongside the built-in workflow guidance.";
-                    class = "bt-agents-hint"),
-            DOM.textarea(global_agents_md(state);
-                class = "bt-agents-textarea", rows = 6,
-                placeholder = "e.g. ## Conventions every agent must follow…"),
-            DOM.div(
-                DOM.span(status; class = "bt-agents-status"),
-                DOM.button("Save";
-                    class = "bw-btn bw-btn-sm",
-                    onclick = js"""event => {
-                        const ta = event.target.closest('.bt-agents-block')
-                                       .querySelector('textarea');
-                        $(saved).notify(ta.value);
-                    }""");
-                class = "bt-agents-actions");
-            class = "bt-card bt-agents-block"))
 end
 
 # One install command with its Copy button. The command is copied from its own

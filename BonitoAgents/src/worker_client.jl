@@ -756,7 +756,7 @@ function serve_worker_control(state::ServerState, worker_id::String, link::Worke
                     apply_harness_status!(state, worker_id, cmd)
                 elseif t == "managed_process_update"
                     managed_process_update!(state, worker_id, cmd["job"])
-                elseif t in ("list_dir_response", "make_dir_response", "ensure_dir_response",
+                elseif t in ("list_dir_response", "rule_files_response", "make_dir_response", "ensure_dir_response",
                              "stat_path_response", "read_file_range_response",
                              "list_project_files_response", "clone_repo_response",
                              "kill_file_writers_response", "git_diff_response",

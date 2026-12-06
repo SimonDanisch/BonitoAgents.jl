@@ -63,6 +63,7 @@ include("tools/eval.jl")
 include("tools/show.jl")       # bt_show — rich MIME render, audience-tagged
 include("tools/dev.jl")        # bt_dev_* — server introspection; only in a debug chat
 include("tools/chat.jl")       # explicitly opted-in coordination, without dev tools
+include("tools/rules.jl")      # bt_rules — the rules an agent follows; it proposes, the user decides
 include("tools/progress.jl")   # job progress from any agent/language
 include("tools/wait.jl")       # bt_wait  — the one way to actually pause a turn
 include("tools/process.jl")    # worker-owned supervised background commands

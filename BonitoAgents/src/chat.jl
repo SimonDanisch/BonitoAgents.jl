@@ -1271,6 +1271,13 @@ mutable struct JsonToolMsg <: MCPToolMsg              # answers with one JSON bl
     server::String
     tool_name::String             # several tools share this card; see MCP_MSG_TYPES
 end
+# `bt_rules`: JSON like the dev tools, and a rule the agent proposes is drawn as a
+# card on which the user accepts or dismisses it (rules.jl).
+mutable struct RulesToolMsg <: MCPToolMsg
+    message::Message
+    server::String
+    tool_name::String
+end
 
 # Text that becomes a tool's title: one line without backticks, because the history
 # keeps a title on one line between backticks.
@@ -1361,6 +1368,7 @@ const MCP_MSG_TYPES = Dict{String,DataType}(
     "bt_ssh"                 => ProcessToolMsg,
     # Every dev tool and `bt_progress` answer through BonitoMCP's `dev_result`.
     "bt_progress"            => JsonToolMsg,
+    "bt_rules"               => RulesToolMsg,
     "bt_dev_inspect"         => JsonToolMsg,
     "bt_dev_logs"            => JsonToolMsg,
     "bt_dev_memory"          => JsonToolMsg,
@@ -1428,7 +1436,7 @@ function build_mcp_msg(T::Type{<:MCPToolMsg}, message::Message, server, tool_nam
     message.title = String(tool_name)
     return T(message, String(server))
 end
-function build_mcp_msg(T::Type{<:Union{GenericMCPToolMsg,JsonToolMsg,ProcessToolMsg}}, message::Message, server, tool_name)
+function build_mcp_msg(T::Type{<:Union{GenericMCPToolMsg,JsonToolMsg,RulesToolMsg,ProcessToolMsg}}, message::Message, server, tool_name)
     message.title = String(tool_name)
     return T(message, String(server), String(tool_name))
 end
@@ -1455,7 +1463,7 @@ function restored_tool_msg(kind::AbstractString, name::AbstractString, message::
 end
 restored_tool_msg(::Type{<:MCPToolMsg}, kind, name, message) =
     builtin_msg_type(kind, name)(message)
-function restored_tool_msg(T::Type{<:Union{ProcessToolMsg,JsonToolMsg}}, kind, name, message)
+function restored_tool_msg(T::Type{<:Union{ProcessToolMsg,JsonToolMsg,RulesToolMsg}}, kind, name, message)
     title = message.title
     m = build_mcp_msg(T, message, "", name)
     m.message.title = title
@@ -2279,7 +2287,7 @@ tool_key(::BashToolMsg)     = "Bash"
 tool_key(::TaskToolMsg)     = "Task"
 # Known MCP tools: the TYPE is the name — no string field needed. Only the
 # unknown-tool fallback carries the wire name as data.
-tool_key(m::Union{GenericMCPToolMsg,JsonToolMsg}) = m.tool_name
+tool_key(m::Union{GenericMCPToolMsg,JsonToolMsg,RulesToolMsg}) = m.tool_name
 tool_key(m::ProcessToolMsg)          = m.tool
 tool_key(::ShowToolMsg)              = "bt_show"
 tool_key(::JuliaEvalToolMsg)         = "bt_julia_eval"
@@ -8157,6 +8165,7 @@ function chat_header(session::Bonito.Session, model::ChatModel)
     # from wherever the user noticed the problem. Runs on THIS chat's worker,
     # which provides the checkout (see `ensure_debug_project!`); needs the window.
     delete_prompt = delete_chat_prompt(session, state; progress = pane === nothing ? nothing : pane.progress)
+    rules_dialog = rules_prompt(session, viewer)
     on(session, menu_pick) do action
         isempty(action) && return
         menu_pick[] = ""
@@ -8173,6 +8182,8 @@ function chat_header(session::Bonito.Session, model::ChatModel)
             restart_status[] = "__click__"
         elseif action == "delete"
             delete_prompt.ask[] = project_id
+        elseif action == "rules"
+            isempty(project_id) || (rules_dialog.ask[] = project_id)
         elseif action == "debug"
             pane === nothing && return
             safe_set!(header_status, "Preparing the BonitoAgents checkout…")
@@ -8373,6 +8384,8 @@ function chat_header(session::Bonito.Session, model::ChatModel)
                 title = "Summarize the conversation so far to free up context (/compact)"),
             menu_item("Restart session", "restart"; class = "bt-header-restart",
                 title = "Stop and respawn the agent process for this chat"),
+            menu_item("Rules", "rules"; class = "bt-header-rules",
+                title = "The rules this chat's agent follows: this folder's, yours, the packages' in dev/"),
             pane === nothing ? nothing : DOM.div(; class = "bw-menu-sep"),
             pane === nothing ? nothing :
                 menu_item("Debug BonitoAgents", "debug"; class = "bt-header-debug",
@@ -8500,7 +8513,7 @@ function chat_header(session::Bonito.Session, model::ChatModel)
             class="bt-header-row"),
         # Lens search bar — always visible. JS (`setupLens`) builds the input
         # + autocomplete + saved-lens chips inside it and wires it to `comm`.
-        DOM.div(class="bt-lens-bar"), delete_prompt.modal;
+        DOM.div(class="bt-lens-bar"), delete_prompt.modal, rules_dialog.modal;
         class="bt-header")
 end
 

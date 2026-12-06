@@ -1,6 +1,6 @@
 @testitem "unit:mcp_ctrl" tags = [:unit] setup = [LinkPair] begin
 
-# The MCP control channel, plus the AGENTS.md → system-prompt `_meta` plumbing.
+# The MCP control channel, plus the server's rules → system-prompt `_meta` plumbing.
 # More relay coverage (a real MCP subprocess, grants, replacement) is in
 # mcp_relay_test.jl and e2e/remote_eval_test.jl.
 #
@@ -14,7 +14,7 @@
 #      reply), which is exercised here too.
 #   2. `system_prompt_meta`: empty text ⇒ no `_meta` (params byte-identical
 #      to before); non-empty ⇒ the claude_code preset with `append`.
-#   3. `global_agents_md` round-trip through the state dir.
+#   3. the server's rules round-trip through the database.
 
 using Test
 using Bonito
@@ -22,7 +22,7 @@ using BonitoAgents
 import BonitoMCP, BonitoWorker, WorkerLink
 const BT = BonitoAgents
 
-@testset "MCP control channel + AGENTS.md" begin
+@testset "MCP control channel + server rules" begin
 
     @testset "system_prompt_meta" begin
         @test BT.system_prompt_meta("") == Dict{String,Any}()
@@ -33,21 +33,21 @@ const BT = BonitoAgents
         @test sp["append"] == "Always write tests."
     end
 
-    @testset "global_agents_md round-trip" begin
+    @testset "server rules round-trip" begin
         state = BT.ServerState(; state_dir = mktempdir(),
                                  working_dir = mktempdir())
-        @test BT.global_agents_md(state) == ""
-        BT.set_global_agents_md!(state, "## House rules\nBe pedantic.\n")
-        @test BT.global_agents_md(state) == "## House rules\nBe pedantic."
+        @test BT.rule_doc(state.db, "server") == ""
+        BT.store_rule_doc!(state.db, "server", "", "## House rules\nBe pedantic.\n"; by = "test")
+        @test BT.rule_doc(state.db, "server") == "## House rules\nBe pedantic."
         # Clearing works too.
-        BT.set_global_agents_md!(state, "")
-        @test BT.global_agents_md(state) == ""
+        BT.store_rule_doc!(state.db, "server", "", ""; by = "test")
+        @test BT.rule_doc(state.db, "server") == ""
     end
 
     @testset "agents_prompt_appendix: built-in rules always ride along" begin
         state = BT.ServerState(; state_dir = mktempdir(),
                                  working_dir = mktempdir())
-        # No user AGENTS.md → the appendix IS the built-in rules (never empty,
+        # No server rules → the appendix IS the built-in rules (never empty,
         # so every Claude session gets the house rules).
         @test BT.agents_prompt_appendix(state) == BT.BUILTIN_AGENT_RULES
         @test occursin("bt_julia_eval", BT.BUILTIN_AGENT_RULES)
@@ -63,8 +63,8 @@ const BT = BonitoAgents
         for shell in ("nohup", "disown", "setsid", "screen -dm", "tmux new -d")
             @test occursin(shell, BT.BUILTIN_AGENT_RULES)
         end
-        # User AGENTS.md composes AFTER the built-in rules.
-        BT.set_global_agents_md!(state, "## House rules\nBe pedantic.")
+        # The server's rules compose AFTER the built-in rules.
+        BT.store_rule_doc!(state.db, "server", "", "## House rules\nBe pedantic."; by = "test")
         appendix = BT.agents_prompt_appendix(state)
         @test startswith(appendix, BT.BUILTIN_AGENT_RULES)
         @test endswith(appendix, "Be pedantic.")

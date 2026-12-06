@@ -170,12 +170,19 @@ function start!(a::WorkerAgent; on_frame::Union{Function,Nothing} = nothing, rep
     # appeared, because a restart re-`start!`s the SAME agent object and so
     # respawned the MCP with the environment the chat had at its FIRST bring-up.
     # No number of restarts could fix that; only closing and reopening the chat.
-    mcp_list = mcp_list_payload(refresh_injected_env(a.mcp, a.state, project_id))
+    #
+    # The instructions are composed ONCE per bring-up: they ask the worker for
+    # the packages' rule files (rules.jl), and both the MCP briefing and
+    # Claude's system prompt carry them.
+    p = get(a.state.projects[], project_id, nothing)
+    packages = p === nothing ? RuleFile[] : package_rule_files(a.state, p)
+    instructions = agents_prompt_appendix(a.state, project_id; packages)
+    mcp_list = mcp_list_payload(refresh_injected_env(a.mcp, a.state, project_id, instructions))
 
     pname = provider_name(a)
-    # Claude's: the BUILT-IN house rules + the user's editable AGENTS.md as a
-    # system-prompt append, and its session options (`session_meta`).
-    prompt_meta = session_meta(a.provider, a.state, project_id)
+    # Claude's: the instructions as a system-prompt append, and its session
+    # options (`session_meta`).
+    prompt_meta = session_meta(a.provider, instructions)
 
     # The worker spawns the agent when the channel opens and answers once it
     # runs; a spawn failure comes back as the reason. The transport shares the

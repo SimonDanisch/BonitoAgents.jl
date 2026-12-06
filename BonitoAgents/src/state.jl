@@ -752,6 +752,9 @@ function record_owner(s::ServerState, d::AbstractDict)
     return isempty(o) ? default_owner(s.auth) : o
 end
 
+"The owner a chat belongs to: its own, or the default owner for chats saved without one."
+chat_owner(s::ServerState, p) = isempty(p.owner) ? default_owner(s.auth) : p.owner
+
 "Who acts through `s`: its session's user, or the default owner for server-side work."
 acting_owner(s::ServerState) = s.user === nothing ? default_owner(s.auth) : s.user.name
 
@@ -775,6 +778,7 @@ function ServerState(; state_dir::String,
     mkpath(working_dir)
     db = ServerDB(joinpath(state_dir, "bonitoagents.sqlite"))
     import_chat_dirs!(db, joinpath(state_dir, "chats"))
+    import_agents_md!(db, state_dir)
     s = ServerState(
         ReentrantLock(),
         state_dir, working_dir, db,
@@ -918,7 +922,6 @@ end
 workers_file(s::ServerState)    = joinpath(s.state_dir, "workers.json")
 projects_file(s::ServerState)   = joinpath(s.state_dir, "projects.json")
 discovered_file(s::ServerState) = joinpath(s.state_dir, "discovered.json")
-agents_md_file(s::ServerState)  = joinpath(s.state_dir, "AGENTS.md")
 settings_file(s::ServerState)   = joinpath(s.state_dir, "settings.json")
 
 # Persist the server-wide defaults (the home "Defaults" control). Snapshot under
@@ -978,34 +981,11 @@ function harness_spec_from_settings(d::Union{AbstractDict,Nothing})
     return spec
 end
 
-"""
-    global_agents_md(state) -> String
-
-The server-wide agent instructions (`<state_dir>/AGENTS.md`). Composed into the
-MCP briefing for every agent session across all workers and projects, and into
-Claude's native system-prompt append (see `session_meta` in transport.jl). ""
-when the file doesn't exist. Editable from the dashboard, or directly on
-disk (read per session bring-up, so edits apply to the next chat opened —
-no restart needed).
-"""
-function global_agents_md(s::ServerState)
-    f = agents_md_file(s)
-    isfile(f) || return ""
-    return String(strip(read(f, String)))
-end
-
-function set_global_agents_md!(s::ServerState, text::AbstractString)
-    f = agents_md_file(s)
-    mkpath(dirname(f))
-    write(f, String(text))
-    return nothing
-end
-
 # Built-in house rules delivered through MCP to every provider, and appended to
-# Claude's system prompt, ahead of the user's editable AGENTS.md. Product guidance
-# for footguns we keep seeing across agents — keep it short, it rides on every
-# session. (The dashboard textarea shows/edits only the user's AGENTS.md; these
-# rules are composed in at session bring-up via `agents_prompt_appendix`.)
+# Claude's system prompt, ahead of the rules users write (rules.jl). Product
+# guidance for footguns we keep seeing across agents — keep it short, it rides
+# on every session. (The settings only show and edit the users' rules; these are
+# composed in at session bring-up via `agents_prompt_appendix`.)
 const BUILTIN_AGENT_RULES = BonitoMCP.AGENT_WORKFLOW * "\n\n" * """
 ## Long-running work: use the tool, never shell backgrounding
 Every kind of long work has a tool that this app TRACKS — it shows in the task \
@@ -1079,33 +1059,6 @@ A few julia rules:
     Julia's file based cache invalidation is perfect, never in my 14 years of Julia was there a case, where a file change wasn't picked up, so dont even debug in that direction.
 * never ever use `try; xxx; catch; end;` its absolutely horrible to blanket catch errors and not report them. Even `@debug err` is bad, since its not printing by default.
 """
-
-# The MCP briefing and Claude's `_meta.systemPrompt.append` share one source:
-# the built-in rules plus the user's AGENTS.md (when present).
-function agents_prompt_appendix(s::ServerState)
-    user = global_agents_md(s)
-    return isempty(user) ? BUILTIN_AGENT_RULES : BUILTIN_AGENT_RULES * "\n\n" * user
-end
-
-"""
-    agents_prompt_appendix(state, project_id) -> String
-
-The system-prompt appendix for ONE chat: the server-wide rules plus, for a
-`dev_mode` project, the briefing that tells the agent where it is and what the
-`bt_dev_*` tools are for, and for an app's chat, the app's briefing. Delivered as system prompt rather than as an opening
-message so the debug chat costs nothing until the user actually asks something.
-"""
-function agents_prompt_appendix(s::ServerState, project_id::AbstractString)
-    base = agents_prompt_appendix(s)
-    isempty(project_id) && return base
-    p = get(s.projects[], String(project_id), nothing)
-    p === nothing && return base
-    # An app's chat: what the app tells its agent (apps.jl).
-    app = app_prompt_appendix(s, p)
-    isempty(app) || (base *= "\n\n" * app)
-    p.dev_mode || return base
-    return base * "\n\n" * dev_mode_briefing(s, p)
-end
 
 # What a dev-mode chat's agent is told about its own situation. Kept short and
 # concrete: the tools carry their own documentation, so this only has to

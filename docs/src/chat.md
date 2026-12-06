@@ -179,7 +179,10 @@ meter (tokens used of the window, percent, cost so far; it turns amber past
 three quarters and red past nine tenths), the model, permissions and effort
 pickers, and the agent provider. Everything you *do* to a chat lives in the
 **⋯ menu** next to them: *Review changes*, *Continue on* another worker,
-*Compact*, *Restart session* and *Debug BonitoAgents*. Admins also find two
+*Compact*, *Restart session*, *Rules* and *Debug BonitoAgents*. *Rules* edits the
+rules of every chat in this project folder and your own, and shows exactly what
+this chat's agent is told, including the `AGENTS.md` (else `CLAUDE.md`) of each
+package the project develops in `dev/`. Admins also find two
 switches there, both off by default: *Remote julia* (may this chat's agent run
 Julia and copy folders on other workers, see the tools page) and *Dev mode*
 (see the development page). The strip itself stays what you read and set, so a

@@ -465,6 +465,23 @@ The legacy `bt_dev_control(op="send_message")` uses the same opt-in checks. Dev
 mode does not grant messaging, and stale dev-tool calls are refused by the server
 as soon as dev mode is switched off.
 
+## `bt_rules`, rules the user keeps
+
+```julia
+bt_rules(action="list")
+bt_rules(action="propose", scope="user", rule="Never push without asking.")
+```
+
+Besides the built-in workflow guidance, every agent is told the server's rules
+(Settings, admins), its user's (Settings, for all their chats), its project
+folder's (the chat's ⋯ → Rules, for every chat in a folder of that name on any
+worker) and the `AGENTS.md`, else `CLAUDE.md`, of each package the project
+develops in `dev/`, which the worker reads when the session starts. `list`
+returns them. When the user states a rule that should hold from now on, the
+agent proposes it with `propose` and a `scope` of `user` or `folder`. The chat
+shows it on a card with **Accept** and **Dismiss**; it is kept only when the
+user accepts, and then reaches sessions started after.
+
 ## `bt_share`, a link for anyone
 
 ```

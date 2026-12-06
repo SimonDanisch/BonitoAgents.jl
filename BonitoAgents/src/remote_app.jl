@@ -804,9 +804,13 @@ const INJECTED_MCP_NAME = "btworker"
 # business: the worker adds a grant to its local relay to the launch entry
 # (BonitoWorker's `inject_mcp_grant`), so neither a server address nor a secret
 # is handed to the MCP process or anything it spawns.
-function mcp_env(state::ServerState, project_id::AbstractString)
+# At a chat's creation, before its first bring-up asks the worker for the
+# packages' rule files, it is told the rest.
+mcp_env(state::ServerState, project_id::AbstractString) =
+    mcp_env(state, project_id, agents_prompt_appendix(state, project_id))
+function mcp_env(state::ServerState, project_id::AbstractString, instructions::AbstractString)
     env = Dict{String,String}("BONITOAGENTS_PROJECT_ID" => String(project_id),
-        "BONITOAGENTS_INSTRUCTIONS" => agents_prompt_appendix(state, project_id),
+        "BONITOAGENTS_INSTRUCTIONS" => String(instructions),
         "BONITOAGENTS_PROCESS_EPOCH" => managed_process_epoch(state,project_id))
     # The ONE thing that turns on the `bt_dev_*` server-introspection tools in
     # that chat's MCP process. Keyed on the project's persisted `dev_mode` flag,
@@ -818,7 +822,7 @@ function mcp_env(state::ServerState, project_id::AbstractString)
 end
 
 """
-    refresh_injected_env(mcp, state, project_id) -> Vector{MCPServer}
+    refresh_injected_env(mcp, state, project_id, instructions) -> Vector{MCPServer}
 
 `mcp` with OUR injected server's environment re-derived from live state, ready
 to spawn. Everything else about it (command, args) and every other entry is left
@@ -835,9 +839,9 @@ with `mcp_env(state, "")` would blank the project id the MCP needs to
 speak for its chat.
 """
 function refresh_injected_env(mcp::AbstractVector{ACP.MCPServer}, state::ServerState,
-                              project_id::AbstractString)
+                              project_id::AbstractString, instructions::AbstractString)
     (isempty(mcp) || isempty(project_id)) && return mcp
-    env = mcp_env(state, project_id)
+    env = mcp_env(state, project_id, instructions)
     return ACP.MCPServer[s.name == INJECTED_MCP_NAME ?
                          ACP.MCPServer(s.name, s.command; args = s.args, env = env) : s
                          for s in mcp]
