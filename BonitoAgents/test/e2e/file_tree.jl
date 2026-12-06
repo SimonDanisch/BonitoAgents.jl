@@ -36,7 +36,7 @@ mkpath(joinpath(CWD, "pkg"));        write(joinpath(CWD, "pkg", "zebra.jl"),    
 mkpath(joinpath(CWD, "z", "e", "b")); write(joinpath(CWD, "z", "e", "b", "rare_animal.jl"), "# z-e-b-r-a subsequence noise\n")
 # Readability fixture: a hit whose containing directory is far longer than its
 # filename — reported as rows rendering "z…" next to a full-width path.
-const DEEPDIR = joinpath("dev", "JuliaVision", ".venv-rocm", "lib", "python3.11", "site-packages")
+const DEEPDIR = joinpath("dev", "MantleToolbox.jl", ".venv-rocm", "lib", "python3.11", "site-packages")
 mkpath(joinpath(CWD, DEEPDIR)); write(joinpath(CWD, DEEPDIR, "demos.zip"), "PK\x03\x04 not really a zip")
 
 labels(sel) = "[...document.querySelectorAll('$(sel)')].map(e => e.textContent)"
