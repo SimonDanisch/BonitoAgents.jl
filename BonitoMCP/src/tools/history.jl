@@ -24,8 +24,22 @@ Without `message`: the chat's newest `limit` messages. `full_tools=true` adds
 each tool call's arguments and kept output.
 
 action="chats": the chats this chat may read, the most recently active first.
+
+action="query": `sql`, one SQLite SELECT over the chats this chat may read
+(`chat` narrows it to one), for what search can't: counts, time ranges, joins.
+At most `limit` rows (default 200), 10 s. Tables, each holding only readable
+chats:
+  chats(id, session_id, cwd, created)
+  messages(id, chat, ts, kind, ref, title, text, tool_kind, tool_status, tool_key)
+    kind: user, agent, thought, tool, plan, summary; ref: a tool's or thought's
+    id; title: a tool's title; text: the message or a tool's summary
+  tools(chat, id, part, body)   a tool call's kept JSON body (part "call" or "run")
+  frames(id, chat, ts, dir, msg)   every raw ACP frame as JSON, dir "in"/"out"
+Times are ISO 8601 UTC text ("2026-11-30T14:05:00.000Z"), so they compare as
+text. Only reading is allowed; full-text search is action="search".
 """, Dict{String,Any}("type" => "object", "properties" => Dict{String,Any}(
-    "action" => Dict("type" => "string", "enum" => ["search", "read", "chats"], "default" => "search"),
+    "action" => Dict("type" => "string", "enum" => ["search", "read", "chats", "query"], "default" => "search"),
+    "sql" => Dict("type" => "string", "description" => "action=query: one SQLite SELECT"),
     "query" => Dict("type" => "string", "description" => "action=search: what to find (FTS5 syntax)"),
     "chat" => Dict("type" => "string", "description" => "\"this\" or a chat id; search: omit for every readable chat"),
     "kind" => Dict("type" => "string", "enum" => ["user", "agent", "thought", "tool", "plan", "summary"]),
@@ -35,7 +49,7 @@ action="chats": the chats this chat may read, the most recently active first.
     "before" => Dict("type" => "integer", "description" => "read: messages before `message` (default 5)"),
     "after" => Dict("type" => "integer", "description" => "read: messages after `message` (default 5)"),
     "full_tools" => Dict("type" => "boolean", "description" => "read: add tool calls' arguments and output"),
-    "limit" => Dict("type" => "integer", "description" => "search hits / newest messages / chats to return"))),
+    "limit" => Dict("type" => "integer", "description" => "search hits / newest messages / chats / query rows to return"))),
     function(args::AbstractDict)
         result = dev_call("history"; (Symbol(k) => v for (k, v) in args)...)
         if !result["isError"]

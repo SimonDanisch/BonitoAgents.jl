@@ -10,10 +10,11 @@ pieces fit together.
 ### Added
 
 - Agents can search and read what chats said and did with `bt_history`:
-  full-text search over every message, tool call and compaction summary, and
-  the messages around a hit, verbatim. A chat reads its own history, including
-  what came before a compaction. With **Search other chats** in its ⋯ menu it
-  also reads your other chats, and those marked **Private history** stay out.
+  full-text search over every message, tool call and compaction summary, the
+  messages around a hit, verbatim, and read-only SQL over the same chats. A chat
+  reads its own history, including what came before a compaction. With **Search
+  other chats** in its ⋯ menu it also reads your other chats, and those marked
+  **Private history** stay out.
 - Rules for agents at three levels: the server's (Settings, admins), your own
   for all your chats (Settings), and a project folder's for every chat in a
   folder of that name on any worker (the chat's ⋯ → Rules). Each package the

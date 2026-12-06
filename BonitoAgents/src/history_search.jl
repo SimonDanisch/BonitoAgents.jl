@@ -4,7 +4,8 @@
 # the other chats of the same owner, except those marked private. Which chats a
 # call may see is decided here, from the chat whose MCP asked (`caller`, set by
 # the control channel, never by the request), and every query is built with
-# that list; the agent never writes SQL.
+# that list. The agent's own SQL (action "query", at the end of this file) sees
+# only views over the same list.
 
 """
     readable_chats(state, me) -> Vector{ProjectInfo}
@@ -59,8 +60,8 @@ function dev_op(state::ServerState, ::Val{:history}, args::AbstractDict, caller:
     me = get(state.projects[], caller, nothing)
     me === nothing && error("bt_history needs a chat: this MCP server is not attached to one")
     action = String(get(args, "action", "search"))
-    action in ("search", "read", "chats") ||
-        error("unknown bt_history action '$action': expected search, read or chats")
+    action in ("search", "read", "chats", "query") ||
+        error("unknown bt_history action '$action': expected search, read, chats or query")
     return history_action(state, me, Val(Symbol(action)), args)
 end
 
@@ -316,4 +317,123 @@ function history_briefing(state::ServerState, p::ProjectInfo; limit::Int = 20)
         recently active ones:
 
         """ * join(lines, "\n")
+end
+
+# ── query: free SQL, inside the permissions ──────────────────────────────────
+# The agent's SQL runs on a connection of its own whose `main` is an empty
+# in-memory database. The history file is attached under a random name made for
+# this one call, and TEMP views named like its tables (`chats`, `messages`,
+# `tools`, `frames`) hold only the chats the caller may read; an unqualified
+# name finds the TEMP one first. A call runs one statement, so the agent cannot
+# learn the attached name (`EXPLAIN QUERY PLAN` shows it) and use it in the same
+# statement; the next call has another. SQLite's authorizer allows reading
+# nothing else: the views, the attached tables only through a view, a CTE's own
+# columns, and `json_each` / `json_tree` / `generate_series`. Writes, ATTACH,
+# PRAGMA and new views are denied. A progress handler ends a query that runs past
+# its time.
+#
+# The view argument alone is no protection: SQLite names a CTE there just like a
+# view, so `WITH x AS (SELECT * FROM <table>)` passes as "through a view".
+
+# The sqlite3.h codes the authorizer is asked about.
+const SQLITE_READ = Cint(20)
+const SQLITE_SELECT = Cint(21)
+const SQLITE_FUNCTION = Cint(31)
+const SQLITE_RECURSIVE = Cint(33)
+
+const HISTORY_VIEWS = ("chats" => "id", "messages" => "chat", "tools" => "chat", "frames" => "chat")
+
+# `alias` is the attached history's name for this call, as C text.
+function history_authorizer(alias::Ptr{Cvoid}, action::Cint, table::Ptr{UInt8}, name::Ptr{UInt8},
+                            schema::Ptr{UInt8}, view::Ptr{UInt8})::Cint
+    (action == SQLITE_SELECT || action == SQLITE_RECURSIVE) && return Cint(0)
+    # Every SQL function but loading an extension (off anyway, and stays off).
+    action == SQLITE_FUNCTION && return (name != C_NULL && unsafe_string(name) == "load_extension") ? Cint(1) : Cint(0)
+    action == SQLITE_READ || return Cint(1)
+    table == C_NULL && return Cint(1)
+    t = unsafe_string(table)
+    schema == C_NULL && return Cint(0)                       # a CTE's or subquery's own columns
+    s = unsafe_string(schema)
+    ours = any(v -> first(v) == t, HISTORY_VIEWS)
+    s == "temp" && ours && return Cint(0)                    # one of the views
+    s == unsafe_string(Ptr{UInt8}(alias)) && ours && view != C_NULL && return Cint(0)
+    t in ("json_each", "json_tree", "generate_series") && return Cint(0)
+    return Cint(1)
+end
+
+# Called every few thousand steps of a query with its deadline: non-zero ends it.
+history_progress(deadline::Ptr{Cvoid})::Cint = time() > unsafe_load(Ptr{Float64}(deadline)) ? Cint(1) : Cint(0)
+
+# What one cell of a result becomes in the JSON answer.
+query_value(v) = v
+query_value(::Missing) = nothing
+query_value(v::AbstractVector{UInt8}) = "[$(length(v)) bytes]"
+
+"""
+    query_history(db, chats, sql; seconds = 10, max_rows = 200) -> (columns, rows, cut)
+
+Run the agent's `sql` over the history of `chats` only, as described above:
+at most `max_rows` rows (`cut` says whether there were more), ended after
+`seconds`. Throws `SQLiteException` for SQL that SQLite refuses.
+"""
+function query_history(h::ServerDB, chats::AbstractVector{<:AbstractString}, sql::AbstractString;
+                       seconds::Real = 10, max_rows::Int = 200)
+    flush_frames!(h)
+    db = SQLite.DB()
+    alias = "h" * bytes2hex(rand(Random.RandomDevice(), UInt8, 16))
+    try
+        SQLite.busy_timeout(db, 5000)
+        exec!(db, "ATTACH DATABASE ? AS $alias", (h.path,))
+        ids = join(("'" * replace(c, "'" => "''") * "'" for c in chats), ", ")
+        for (view, key) in HISTORY_VIEWS
+            exec!(db, "CREATE TEMP VIEW $view AS SELECT * FROM $alias.$view WHERE $key IN ($ids)")
+        end
+        exec!(db, "PRAGMA query_only = ON")
+        deadline = Ref(time() + seconds)
+        GC.@preserve alias deadline begin
+            SQLite.C.sqlite3_set_authorizer(db.handle,
+                @cfunction(history_authorizer, Cint, (Ptr{Cvoid}, Cint, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8})),
+                Ptr{Cvoid}(pointer(alias)))
+            SQLite.C.sqlite3_progress_handler(db.handle, Cint(10_000),
+                @cfunction(history_progress, Cint, (Ptr{Cvoid},)), Base.unsafe_convert(Ptr{Float64}, deadline))
+            q = DBInterface.execute(db, sql)
+            try
+                columns = String.(Tables.columnnames(q))
+                rows = Vector{Any}[]
+                cut = false
+                for r in q
+                    if length(rows) == max_rows
+                        cut = true
+                        break
+                    end
+                    push!(rows, Any[query_value(getproperty(r, Symbol(c))) for c in columns])
+                end
+                return columns, rows, cut
+            finally
+                DBInterface.close!(q)
+            end
+        end
+    finally
+        DBInterface.close!(db)
+    end
+end
+
+function history_action(state::ServerState, me::ProjectInfo, ::Val{:query}, args::AbstractDict)
+    sql = strip(String(get(args, "sql", "")))
+    isempty(sql) && error("action=\"query\" needs the `sql`")
+    scope = history_scope(state, me, String(get(args, "chat", "")))
+    columns, rows, cut = try
+        query_history(state.db, [p.id for p in scope], sql;
+                      max_rows = clamp(Int(get(args, "limit", 200)), 1, 1000))
+    catch e
+        e isa SQLite.SQLiteException || rethrow()
+        error("SQLite refused the query: $(e.msg). Only reading the tables chats, messages, " *
+              "tools and frames is allowed, within " * (me.history_search ?
+              "the chats action=\"chats\" lists." : "this chat's own history.") *
+              (occursin("interrupted", e.msg) ? " The query ran out of time; narrow it." : ""))
+    end
+    out = Dict{String,Any}("columns" => columns, "rows" => rows)
+    cut && (out["note"] = "only the first $(length(rows)) rows; narrow the query or raise `limit`")
+    me.history_search || (out["note_scope"] = HISTORY_OFF_NOTE)
+    return out
 end

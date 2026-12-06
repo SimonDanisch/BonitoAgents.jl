@@ -108,6 +108,54 @@
         @test chats[2]["this_chat"]
     end
 
+    @testset "query: free SQL, only over the readable chats" begin
+        q(sql; kw...) = ask("a"; action = "query", sql, kw...)
+        r = q("SELECT chat, count(*) AS n FROM messages GROUP BY chat ORDER BY chat")
+        @test r["columns"] == ["chat", "n"]
+        @test [row[1] for row in r["rows"]] == ["a", "b"]           # no bob's, no private chat
+        @test [row[1] for row in q("SELECT id FROM chats ORDER BY id")["rows"]] == ["a", "b", "e"]
+        @test isempty(q("SELECT * FROM messages WHERE chat = 'c'")["rows"])
+        @test [row[1] for row in q("SELECT DISTINCT chat FROM messages"; chat = "this")["rows"]] == ["a"]
+        @test !isempty(q("SELECT ts, kind FROM temp.messages WHERE ts >= '2000-01-01' LIMIT 1")["rows"])
+        cut = q("SELECT id FROM messages"; limit = 1)
+        @test length(cut["rows"]) == 1 && occursin("only the first 1 rows", cut["note"])
+        # Every way past the views, and every way to change something, is refused.
+        for sql in ("SELECT * FROM main.messages",
+                    "SELECT text FROM messages_fts WHERE messages_fts MATCH 'jail'",
+                    "SELECT name FROM sqlite_master",
+                    "SELECT * FROM messages_backup",
+                    "SELECT * FROM rule_docs",
+                    "SELECT id FROM messages UNION SELECT id FROM main.messages",
+                    "WITH x AS (SELECT * FROM main.chats) SELECT * FROM x",
+                    "SELECT (SELECT count(*) FROM main.messages)",
+                    "ATTACH DATABASE '$(tempname())' AS other",
+                    "PRAGMA table_info(messages)",
+                    "CREATE TEMP VIEW leak AS SELECT * FROM main.messages",
+                    "INSERT INTO messages (chat) VALUES ('a')",
+                    "DELETE FROM messages",
+                    "DROP VIEW messages",
+                    "SELECT load_extension('x')",
+                    # A CTE is named like a view in what SQLite tells the authorizer.
+                    "WITH messages AS (SELECT * FROM main.messages) SELECT * FROM messages",
+                    "SELECT * FROM pragma_database_list",
+                    "WITH x AS (SELECT * FROM pragma_database_list) SELECT * FROM x",
+                    "SELECT sql FROM sqlite_temp_master",
+                    "SELECT * FROM temp.sqlite_master")
+            @test_throws r"SQLite refused the query" q(sql)
+        end
+        # The attached history's name, learnt in one call, is no name in the next.
+        plan = join((string(r[end]) for r in q("EXPLAIN QUERY PLAN SELECT * FROM messages")["rows"]), " ")
+        alias = match(r"(h[0-9a-f]{32})\.messages", plan).captures[1]
+        @test_throws r"SQLite refused the query" q("WITH x AS (SELECT * FROM $alias.messages) SELECT * FROM x")
+        @test_throws r"SQLite refused the query" q("SELECT * FROM $alias.messages")
+        @test q("SELECT sum(value) AS s FROM json_each('[1, 2, 3]')")["rows"] == [Any[6]]
+        @test_throws r"needs the `sql`" q("  ")
+        # A query that never ends is ended.
+        @test_throws r"interrupted" BA.query_history(state.db, ["a"],
+            "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT count(*) FROM r";
+            seconds = 0.5)
+    end
+
     @testset "the system prompt names the chats it may search" begin
         briefing = BA.history_briefing(state, a)
         @test occursin("Lumi agent jail (chat b", briefing)

@@ -471,6 +471,7 @@ as soon as dev mode is switched off.
 bt_history(action="search", query="jail lumi")
 bt_history(action="read", chat="<chat id>", message=1234, before=2, after=8)
 bt_history(action="chats")
+bt_history(action="query", sql="SELECT kind, count(*) FROM messages GROUP BY kind")
 ```
 
 The server keeps every chat's history: user messages, replies, thinking, tool
@@ -490,7 +491,10 @@ searched as plain words. It can be narrowed to one chat, one kind of message
 id, its time and a snippet. `read` returns the messages around a hit, or a
 chat's newest ones; `full_tools=true` adds each tool call's arguments and
 output. `chats` lists the chats the agent may read, the most recently active
-first. With the switch on, the agent's
+first. `query` runs one SQLite `SELECT` over the same chats, for what a search
+can't answer: counts, time ranges, joins. Its tables (`chats`, `messages`,
+`tools`, `frames`) hold only the chats the agent may read, and reading is all
+it can do; a query is ended after 10 seconds. With the switch on, the agent's
 instructions also name the most recently active chats, so a question about
 earlier work finds its chat first.
 
