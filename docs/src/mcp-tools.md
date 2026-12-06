@@ -465,6 +465,35 @@ The legacy `bt_dev_control(op="send_message")` uses the same opt-in checks. Dev
 mode does not grant messaging, and stale dev-tool calls are refused by the server
 as soon as dev mode is switched off.
 
+## `bt_history`, what chats said and did
+
+```julia
+bt_history(action="search", query="jail lumi")
+bt_history(action="read", chat="<chat id>", message=1234, before=2, after=8)
+bt_history(action="chats")
+```
+
+The server keeps every chat's history: user messages, replies, thinking, tool
+calls, plans and compaction summaries. `bt_history` lets the agent search and
+read it, verbatim. A chat can always read its own history, including everything
+before a compaction. The user's other chats are searchable only while the
+chat's **Search other chats** switch (⋯ menu) is on; it is off by default. A
+chat marked **Private history** never shows up in another chat's search,
+whatever that chat's switch says. The server checks both on every call, from
+the chat whose agent asks, so the switches take effect at once.
+
+`search` takes a query in SQLite's full-text syntax (words, `"a phrase"`,
+`prefix*`, `OR`, `NOT`); a query that is not valid syntax, such as `bt-sudo`, is
+searched as plain words. It can be narrowed to one chat, one kind of message
+(`user`, `agent`, `thought`, `tool`, `plan`, `summary`) and a time range
+(`since`, `until`). Hits are ranked by relevance and name the chat, the message
+id, its time and a snippet. `read` returns the messages around a hit, or a
+chat's newest ones; `full_tools=true` adds each tool call's arguments and
+output. `chats` lists the chats the agent may read, the most recently active
+first. With the switch on, the agent's
+instructions also name the most recently active chats, so a question about
+earlier work finds its chat first.
+
 ## `bt_rules`, rules the user keeps
 
 ```julia

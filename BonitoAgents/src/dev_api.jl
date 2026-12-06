@@ -186,7 +186,7 @@ jsonable(x) = string(x)
 const DEV_OPS          = (:inspect, :logs, :memory, :control, :timings, :console, :wait_input,
                           :remote_eval, :remote_workers, :sync_folder, :sync_folder_v2, :share,
                           :app_tools, :app_call, :app_load, :managed_process, :chat_messaging,
-                          :rules)
+                          :history, :rules)
 const DEV_SECTIONS     = (:overview, :workers, :worker, :projects, :chats, :evals, :settings, :tabs)
 const DEV_CONTROL_OPS  = (:open_chat, :send_message, :restart_chat, :close_chat,
                           :rescan_worker, :continue_project, :set_title)
@@ -341,6 +341,8 @@ function project_report(p::ProjectInfo)
         "dev_mode"          => p.dev_mode,
         "remote_eval"       => p.remote_eval,
         "chat_messaging"    => p.chat_messaging,
+        "history_search"    => p.history_search,
+        "history_private"   => p.history_private,
         # The app this chat belongs to (apps.jl), "" for an ordinary chat.
         "app"               => p.app,
         "app_key"           => p.app_key,

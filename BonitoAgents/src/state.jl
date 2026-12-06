@@ -242,6 +242,12 @@ mutable struct ProjectInfo
     # Independent, explicit opt-in to sending AND receiving peer messages.
     # Dev mode never grants this capability. Checked live, including dispatch.
     chat_messaging::Bool
+    # May this chat's agent search the history of the owner's OTHER chats with
+    # `bt_history`? Off by default; its own history it may always read. Switched
+    # in the ⋯ menu, checked by the server on every call (history_search.jl).
+    history_search::Bool
+    # Never shown to other chats' `bt_history`, whatever their switch says.
+    history_private::Bool
     # The app this chat belongs to (`app_id` of one of `ServerState.apps`), or ""
     # for an ordinary chat. An app chat's pane is what the app renders
     # (`chat_pane`), and its agent gets the app's own tools. Persisted, and never
@@ -273,6 +279,8 @@ ProjectInfo(id, name, worker_id, server_path, worker_path, created) =
                 false,                   # dev_mode
                 false,                   # remote_eval
                 false,                   # chat_messaging
+                false,                   # history_search
+                false,                   # history_private
                 "",                      # app
                 "",                      # app_key
                 ProjectFileIndex())      # file_index
@@ -1600,6 +1608,8 @@ function save_projects!(s::ServerState)
                      "dev_mode"      => p.dev_mode,
                      "remote_eval"   => p.remote_eval,
                      "chat_messaging" => p.chat_messaging,
+                     "history_search" => p.history_search,
+                     "history_private" => p.history_private,
                      "app"           => p.app,
                      "app_key"       => p.app_key,
                      "desired_config" => p.desired_config)
@@ -1650,6 +1660,9 @@ function load_projects!(s::ServerState)
             # never assumed.
             p.remote_eval = get(d, "remote_eval", false) === true
             p.chat_messaging = get(d, "chat_messaging", false) === true
+            # Absent ⇒ false: reading other chats is granted per chat.
+            p.history_search = get(d, "history_search", false) === true
+            p.history_private = get(d, "history_private", false) === true
             app = get(d, "app", "")
             p.app = app isa AbstractString ? String(app) : ""
             key = get(d, "app_key", "")

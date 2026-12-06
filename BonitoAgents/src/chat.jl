@@ -1366,8 +1366,9 @@ const MCP_MSG_TYPES = Dict{String,DataType}(
     "bt_process"             => ProcessToolMsg,
     "bt_sudo"                => ProcessToolMsg,
     "bt_ssh"                 => ProcessToolMsg,
-    # Every dev tool and `bt_progress` answer through BonitoMCP's `dev_result`.
+    # Every dev tool, `bt_progress` and `bt_history` answer through BonitoMCP's `dev_result`.
     "bt_progress"            => JsonToolMsg,
+    "bt_history"             => JsonToolMsg,
     "bt_rules"               => RulesToolMsg,
     "bt_dev_inspect"         => JsonToolMsg,
     "bt_dev_logs"            => JsonToolMsg,
@@ -8316,6 +8317,18 @@ function chat_header(session::Bonito.Session, model::ChatModel)
                 "Takes effect immediately without restarting the agent.")
     messaging_item = messaging.item
 
+    history_item = capability_item("Search other chats", q -> q.history_search,
+        want -> set_history_switch!(viewer, project_id, :history_search, want);
+        hook = "bt-header-history",
+        title = "Let this agent search and read your other chats' history with bt_history " *
+                "(its own it can always read). Off by default; chats marked private stay hidden. " *
+                "Takes effect immediately.").item
+    private_item = capability_item("Private history", q -> q.history_private,
+        want -> set_history_switch!(viewer, project_id, :history_private, want);
+        hook = "bt-header-private",
+        title = "Hide this chat from your other chats' history search, whatever their " *
+                "switch says. Takes effect immediately.").item
+
     dev = capability_item("Dev mode", q -> q.dev_mode,
         function (want)
             safe_set!(header_status, want ? "Enabling dev mode…" : "Disabling dev mode…")
@@ -8393,6 +8406,8 @@ function chat_header(session::Bonito.Session, model::ChatModel)
                             "introspection into the server running this window"),
             remote_item,
             messaging_item,
+            history_item,
+            private_item,
             devmode_item,
             delete_item === nothing ? nothing : DOM.div(; class = "bw-menu-sep"),
             delete_item,

@@ -185,7 +185,10 @@ this chat's agent is told, including the `AGENTS.md` (else `CLAUDE.md`) of each
 package the project develops in `dev/`. Admins also find two
 switches there, both off by default: *Remote julia* (may this chat's agent run
 Julia and copy folders on other workers, see the tools page) and *Dev mode*
-(see the development page). The strip itself stays what you read and set, so a
+(see the development page). Every user finds three more, also off by default:
+*Chat messaging* (`bt_chat`), *Search other chats* (may this chat's agent search
+your other chats with `bt_history`; its own history it can always read) and
+*Private history* (keep this chat out of other chats' searches). The strip itself stays what you read and set, so a
 verb never sits among the pickers looking like another setting.
 Long-running actions report in the muted status line left of the controls;
 outcomes arrive as a toast. When the agent session dies, a red **Session

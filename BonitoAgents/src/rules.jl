@@ -133,7 +133,7 @@ end
 The instructions ONE chat's agent gets, as its system prompt (Claude) and its
 MCP briefing (everyone): the built-in rules and the server's, then its user's,
 its folder's and its packages' (`packages`, read from the worker at session
-start), an app's briefing for an app's chat, and for a
+start), the chats it may search, an app's briefing for an app's chat, and for a
 `dev_mode` chat what the `bt_dev_*` tools are for. Delivered as system prompt
 rather than as an opening message, so a chat costs nothing until the user
 actually asks something.
@@ -148,6 +148,8 @@ function agents_prompt_appendix(s::ServerState, project_id::AbstractString;
     append!(parts, rules_sections(s, p; packages))
     # An app's chat: what the app tells its agent (apps.jl).
     push!(parts, app_prompt_appendix(s, p))
+    # The chats it may search, so it knows they exist (history_search.jl).
+    push!(parts, history_briefing(s, p))
     p.dev_mode && push!(parts, dev_mode_briefing(s, p))
     return join(filter(!isempty, parts), "\n\n")
 end
