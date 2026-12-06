@@ -321,7 +321,7 @@ per run:
 | | cost | when |
 | --- | --- | --- |
 | project + bt_worker | cwd, env with the app package, eval session | at launch, reused across runs |
-| chat | ChatModel + chat.md | at launch, cheap |
+| chat | ChatModel + its history | at launch, cheap |
 | ACP session | an agent subprocess | first TURN only, already lazy |
 
 That third row is what makes this cheap rather than merely tidy:
@@ -335,7 +335,7 @@ This costs almost nothing to build, because both halves already exist.
 `JuliaEvalToolMsg <: JuliaEvalCall <: MCPToolMsg <: ToolMsg` (`chat.jl:726`) is
 the `bt_julia_eval` bubble, and its result already renders as a live Bonito
 embed via `remote_result` → `RemoteRef` (`remote_app.jl:723`). Rendering,
-persistence to `chat.md`, collapse/expand and detach-to-panel come for free.
+persistence in the history, collapse/expand and detach-to-panel come for free.
 There is no second dashboard channel to design, and no `say`/`dashboard!`
 verbs: those are message constructors.
 

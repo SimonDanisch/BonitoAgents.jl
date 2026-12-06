@@ -115,7 +115,7 @@ end
         pe([("b1", "completed"), ("b2", "completed")]),
         pe([("a1", "completed"), ("a2", "completed"),
             ("b1", "completed"), ("b2", "completed")]))
-    # chat.md round-trip maps in_progress → pending: statuses must not matter.
+    # The history round-trip maps in_progress → pending: statuses must not matter.
     @test BT.plan_entries_compatible(
         pe([("x", "pending")]), pe([("x", "in_progress")]))
     # Identity still matches; disjoint and out-of-order do not.

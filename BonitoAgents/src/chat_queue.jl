@@ -1,5 +1,5 @@
 # Pending text is an outbox, not conversation history. A submission enters
-# chat.md only once the agent confirms receipt, when receipts are supported.
+# the history only once the agent confirms receipt, when receipts are supported.
 #
 # `riders`: what the chat would have told the agent on its own while the user
 # had it stopped (`stopped`). They go out with this message, the user's next:

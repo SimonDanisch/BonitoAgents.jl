@@ -518,6 +518,10 @@ mutable struct ServerState
     # Disk paths (immutable after construction)
     state_dir   :: String
     working_dir :: String
+    # The server's database (history_db.jl), `state_dir/bonitoagents.sqlite`:
+    # every chat's transcript, tool bodies and ACP frames, and the agents' rules.
+    # One per server, shared by every session view.
+    db :: ServerDB
     # Who may connect, and how the server learns who they are (identity.jl).
     auth :: AuthMode
     # Signs the file URLs the UI hands the browser (`worker_file_url`).
@@ -769,9 +773,11 @@ function ServerState(; state_dir::String,
                        scan_on_connect::Bool = true,
                        apps = BUILTIN_APPS)
     mkpath(working_dir)
+    db = ServerDB(joinpath(state_dir, "bonitoagents.sqlite"))
+    import_chat_dirs!(db, joinpath(state_dir, "chats"))
     s = ServerState(
         ReentrantLock(),
-        state_dir, working_dir,
+        state_dir, working_dir, db,
         auth, load_or_create_secret(state_dir, "url_key"), nothing,
         Float64(heartbeat_interval), Float64(heartbeat_deadline), Float64(worker_link_grace),
         scan_on_connect,
@@ -850,7 +856,7 @@ function Base.copy(s::ServerState, session::Bonito.Session, user::Union{User,Not
     @lock s.lock begin
         ServerState(
             s.lock,
-            s.state_dir, s.working_dir,
+            s.state_dir, s.working_dir, s.db,
             s.auth, s.url_key, user,
             s.heartbeat_interval, s.heartbeat_deadline, s.worker_link_grace,
             s.scan_on_connect,
@@ -1822,8 +1828,7 @@ end
 
 Where the server keeps its mirror of `(worker_name, name)`'s files. We
 disambiguate by worker name so two workers can each have a project called
-"BonitoAgents" without their server-side mirrors (or `.bonitoAgents/chat.md`
-histories) overwriting each other. The decision to *merge* same-named
+"BonitoAgents" without their server-side mirrors overwriting each other. The decision to *merge* same-named
 projects from different workers is intentionally separate, and only
 surfaces when the user explicitly asks to sync between them.
 """

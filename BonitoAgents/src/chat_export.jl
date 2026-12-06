@@ -1,8 +1,8 @@
 # ── Export a chat as Markdown (the ⋯ menu's "Export as Markdown") ─────────────
 # The whole chat as one self-contained .md file, served by `/export/<pid>`
 # (server.jl): messages, reasoning, todo lists and every tool call with its full
-# body from tools/<id>.json. Unlike `chat.md`, the compact reload format with tool
-# bodies summarized, it is written to be read and shared. Each tool type is
+# body from the chat's history. Unlike the transcript a reload rebuilds the chat
+# from, with tool bodies summarized, it is written to be read and shared. Each tool type is
 # written the way its card shows it: an edit as its diff, rebuilt from the call's
 # input when the agent sent no diff block, an eval as code plus output.
 #
@@ -17,14 +17,14 @@
 # as it is NOW, which may differ from that point of the chat, so each one carries
 # ⚠️ and the header explains that once.
 
-# The export being written: the stream, the chat's folder (tool bodies and
-# arguments are stored there) and the last BonitoBook cell id handed out.
+# The export being written: the stream, the chat's history (tool bodies and
+# arguments are kept there) and the last BonitoBook cell id handed out.
 mutable struct ChatExport
     io::IOBuffer
-    chat_dir::String
+    history::ChatHistory
     cell_id::Int
 end
-ChatExport(chat_dir::AbstractString) = ChatExport(IOBuffer(), String(chat_dir), 0)
+ChatExport(history::ChatHistory) = ChatExport(IOBuffer(), history, 0)
 
 # Inline code that survives backticks in `s`: a backtick run longer than any in it.
 function inline_code(s::AbstractString)
@@ -84,13 +84,13 @@ function export_md!(ex::ChatExport, m::ToolMsg)
     status = tool_status(v)
     paragraph(ex, string("### 🔧 ", export_tool_name(v), isempty(status) ? "" : " · " * status))
     export_input!(ex, v)
-    export_body!(ex, v, tool_content_for_render(v, ex.chat_dir))
+    export_body!(ex, v, tool_content_for_render(v, ex.history))
 end
 
-# A chat reopened from chat.md gets its tool calls back without their arguments.
-# They are stored beside it (tools/<id>.json), where `tool_file_path` reads them too.
+# A reopened chat gets its tool calls back without their arguments. They are
+# kept with the tool's body in the history, where `tool_file_path` reads them too.
 function restore_input!(ex::ChatExport, m::ToolMsg)
-    raw = stored_raw_input(ex.chat_dir, tool_id(m))
+    raw = stored_raw_input(ex.history, tool_id(m))
     raw === nothing || apply_input!(m, raw)
     return
 end
@@ -289,7 +289,7 @@ its Julia evals are cells (see the notes atop `chat_export.jl`).
 """
 function export_chat_markdown(model::ChatModel)::String
     s = shared(model)
-    ex = ChatExport(s.chat_dir)
+    ex = ChatExport(s.history)
     # A live plan belongs to the taskbar, not history. Snapshot the bar FIRST:
     # finalize! clears live_todo before appending history, and removes the bar
     # item only afterwards. Reading in this order covers that transfer gap.

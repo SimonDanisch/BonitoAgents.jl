@@ -3,7 +3,7 @@
 # A RESUMED chat (one with a `resume_session_id`) keeps its conversation only in
 # the agent's session; the history replays via `session/load` when the agent
 # binds. The chat view registers LAZILY (`register_chat_model!` — bind on first
-# turn), so a freshly imported chat with no server-side `chat.md` history yet
+# turn), so a freshly imported chat with no server-side history yet
 # used to open empty and stay empty until the first message lazily bound the
 # agent. `bring_up_project_session!` now binds eagerly when resuming with no
 # local history, so the conversation appears on open.

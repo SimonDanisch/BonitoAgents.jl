@@ -4,7 +4,7 @@
 # the turn whose prompt started or revived a running one ends at its reply:
 # Claude's adapter holds that prompt's answer until the subagent is done
 # (`holds_answer`). Also for a subagent from before a server restart, whose card
-# comes back from chat.md with the id and transcript its launch result named. On
+# comes back from the history with the id and transcript its launch result named. On
 # 2026-11-11 a revived subagent ran for an hour with nothing in the bar.
 
 using Test
@@ -14,7 +14,7 @@ const ACP = BonitoAgents.AgentClientProtocol
 
 # A ChatModel with a never-started WorkerAgent: no worker, so nothing follows
 # the transcript and a card in the bar stays as it is put there. A second one on
-# the same `state` is the chat after a server restart: it reads the same chat.md.
+# the same `state` is the chat after a server restart: it reads the same history.
 server_state() = BT.serve(; host = "127.0.0.1", port = 0,
                           state_dir = mktempdir(), working_dir = mktempdir())
 headless_model(state = server_state()) =
@@ -81,14 +81,14 @@ end
     @test count(t -> t isa BT.TaskToolMsg, BT.chat_taskbar(model).items[]) == 1
 end
 
-@testset "after a restart, the card from chat.md is revived" begin
+@testset "after a restart, the card from the history is revived" begin
     state = server_state()
     model = headless_model(state)
     tc = launch("toolu_launch", "a1")
     m = BT.send!(model, BT.to_message(model, tc))
     BT.update_from_snap!(m, tc)
-    BT.persist_tool_content!(model.chat_dir, tc)
-    close(m)                                     # finished: its block goes to chat.md
+    BT.persist_tool_content!(model.history, tc)
+    close(m)                                     # finished: its row goes to the history
 
     restarted = headless_model(state)
     restored = only(t for t in BT.shared(restarted).msgs_store if t isa BT.TaskToolMsg)

@@ -14,7 +14,7 @@
     option(name) = Dict("id" => "model", "name" => "Model", "category" => "model", "type" => "select",
         "currentValue" => name, "options" => [Dict("value" => name, "name" => name)])
     st = BT.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
-    model = BT.ChatModel(st, mktempdir(); agent = BT.WorkerAgent(st, "offline", "/project"))
+    model = BT.ChatModel(st, mktempdir(); project_id = "connection", agent = BT.WorkerAgent(st, "offline", "/project"))
     old = ACP.Client(ACP.Connection(SettingsTransport(), ACP.DiscardHandler()), "old", "/project")
     fresh = ACP.Client(ACP.Connection(SettingsTransport(), ACP.DiscardHandler()), "new", "/project")
     try

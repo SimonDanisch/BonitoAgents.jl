@@ -8,7 +8,8 @@
 #
 # Real server + worker + MockACP with a scripted `session/load` replay
 # (TK.REPLAY_FN), like `e2e:session_sync`. What crossed the connection is read
-# from the chat's wire log (acp.jsonl), the server's own record of every frame.
+# from the chat's wire log (its ACP frames in the history), the server's own
+# record of every frame.
 @testitem "e2e:replay_tail" setup = [SharedServer] tags = [:e2e] begin
     const TestKit = SharedServer.TestKit
     TK = TestKit
@@ -22,10 +23,11 @@
     # The replayed messages of each `session/load` (one chunk each here), in the
     # order the loads happened.
     function replays(state, pid)
-        log = joinpath(BA.chat_storage_dir(state, pid, state.projects[][pid].server_path), "acp.jsonl")
+        io = IOBuffer()
+        BA.write_frames(io, BA.ChatHistory(state.db, pid))
         counts = Int[]
         loading = nothing
-        for l in eachline(log)
+        for l in eachline(seekstart(io))
             f = JSON.parse(l); m = f["msg"]
             if f["dir"] == "out" && get(m, "method", "") == "session/load"
                 loading = m["id"]; push!(counts, 0)

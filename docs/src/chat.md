@@ -122,8 +122,8 @@ change in the monorepo.
 **Export as Markdown** in the chat's ⋯ menu downloads the whole conversation as
 one clean, self-contained `.md` file: user and assistant messages, reasoning,
 todo lists, and every tool call with its full output, commands and diffs in
-fenced blocks. Unlike the chat's own `chat.md` on disk (a compact reload
-format with summarized tool bodies), this is meant to be read or shared as is.
+fenced blocks. Unlike the transcript the server keeps for reloading the chat
+(with summarized tool bodies), this is meant to be read or shared as is.
 Files and images are referenced by path rather than embedded; each such path
 is marked ⚠️, and the header says why: it is the file as it is *now*, which may
 have changed since that point in the chat.

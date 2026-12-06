@@ -131,10 +131,12 @@ mutable struct ChatModel
     cwd::String
     project_id::String
 
-    # Where chat.md + tools/<id>.json live (resolved via `chat_storage_dir`).
+    # The chat's other files: icon, send queue, notices (`chat_storage_dir`).
     chat_dir::String
+    # The chat's transcript, tool bodies and ACP frames in the server's database.
+    history::ChatHistory
 
-    # Persistent state (loaded from disk on construction)
+    # Persistent state (loaded on construction)
     chat_session::Any                    # ChatSession from persistence.jl
     msgs_store::Vector{ChatMsg}
 
@@ -285,7 +287,7 @@ mutable struct ChatModel
     parent::Union{ChatModel,Nothing}
 
     # Tool content cache: tool_id => raw content (JSON-parsed or text).
-    # Populated on demand from persistence (tools/<id>.json) by
+    # Populated on demand from persistence (the tool's body in the history) by
     # `cache_tool_content!`. Per-chat (NOT shared) — each session view has
     # its own cache so concurrent renders don't race.
     tool_content_cache::Dict{String,Vector}
@@ -368,7 +370,7 @@ end
 agent_kind(a::WorkerAgent) = a.provider
 
 function ChatModel(state::ServerState, cwd::AbstractString;
-    project_id::AbstractString="",
+    project_id::AbstractString,
     mcp_servers=AgentClientProtocol.MCPServer[],
     agent::Union{AgentProvider,Nothing}=nothing)
     # A chat outlives the tab that opened it, so it holds the ROOT state: a
@@ -376,7 +378,8 @@ function ChatModel(state::ServerState, cwd::AbstractString;
     # and a model built from one notified (and later saw) only that session.
     state = root_state(state)
     chat_dir = chat_storage_dir(state, project_id, cwd)
-    chat_session = load_session(chat_dir, cwd)
+    history = ChatHistory(state.db, String(project_id))
+    chat_session = load_session(history, cwd)
     msgs_store = load_history(chat_session)
     # Every chat runs on a worker: the dashboard hands a `WorkerAgent`. There is
     # no local/in-process agent fallback anymore — a chat cannot exist without a
@@ -410,7 +413,7 @@ function ChatModel(state::ServerState, cwd::AbstractString;
     model = ChatModel(
         ReentrantLock(),
         state, String(cwd), String(project_id),
-        chat_dir,
+        chat_dir, history,
         chat_session, msgs_store,
         actual_agent,
         collect(AgentClientProtocol.MCPServer, mcp_servers),
@@ -468,8 +471,8 @@ function ChatModel(state::ServerState, cwd::AbstractString;
     for m in msgs_store
         m isa UserMsg && m.chat === nothing && (m.chat = model)
         # Tools need it for the same reason, and the symptom is louder. A tool
-        # body is rendered from the content persisted next to the chat
-        # (`tools/<id>.json`), reached through the chat's `chat_dir` — so a
+        # body is rendered from the content kept in the chat's history, reached
+        # through the chat's `history` — so a
         # restored tool with no back-ref has nowhere to read from and
         # `jsrender(::ToolMsg)` falls through to the "(tool)" placeholder. Four
         # of those sat in the walkthrough video where the fractal gallery's
@@ -535,7 +538,7 @@ function Base.copy(m::ChatModel, session::Bonito.Session, viewer::ServerState = 
         ChatModel(
             m.lock,
             m.state, m.cwd, m.project_id,
-            m.chat_dir,
+            m.chat_dir, m.history,
             m.chat_session, m.msgs_store,
             m.agent, m.mcp_servers,
             m.user_messages,           # shared queue → all sessions feed one consumer
@@ -665,7 +668,7 @@ mutable struct AgentMsg <: ChatMsg
     # — and never runs the normal `close` — gets the bubble finalized + the
     # `agent_final` wire event emitted when the drain closes the bubble. Also makes
     # `close` idempotent: re-close on an already-final bubble is a no-op
-    # instead of double-appending to chat.md.
+    # instead of double-appending to the history.
     in_flight::Bool
     # Streamed chunks go out as one render per `stream_chunk!` interval: when the
     # last one went, and whether one is waiting for its turn.
@@ -859,14 +862,14 @@ function apply_input!(m::ReadToolMsg, raw::AbstractDict)
     return nothing
 end
 # The file a Read or Edit call names. Live, `apply_input!` fills it from the
-# streamed arguments. A call restored from chat.md comes back without them; they
-# are stored next to the chat (`tools/<id>.json`), read here on first use and
+# streamed arguments. A call restored by a reload comes back without them; they
+# are stored next to the chat (the tool's body in the history), read here on first use and
 # kept. Without this a reopened chat's Read pictures lost their worker file:
 # shown from inline base64, without "Set as chat icon", never the chat's icon.
 function tool_file_path(m::Union{ReadToolMsg,EditToolMsg})
     chat = m.message.chat
     if isempty(m.file_path) && chat !== nothing
-        raw = stored_raw_input(chat.chat_dir, tool_id(m))
+        raw = stored_raw_input(chat.history, tool_id(m))
         raw === nothing || apply_input!(m, raw)
     end
     return m.file_path
@@ -1005,8 +1008,8 @@ BashToolMsg(message::Message; command = "", description = nothing,
     BashToolMsg(message, command, description, is_background, "", 0, "",
                 nothing, Executing(), BgWatch())
 
-# A bash restored from chat.md comes back without its command; the stored
-# arguments (tools/<id>.json) carry it, as they do every other tool's.
+# A bash restored by a reload comes back without its command; the stored
+# arguments (the tool's body in the history) carry it, as they do every other tool's.
 function apply_input!(m::BashToolMsg, raw::AbstractDict)
     c = get(raw, "command", nothing)
     c isa AbstractString && !isempty(c) && (m.command = String(c))
@@ -1164,7 +1167,7 @@ mutable struct JuliaEvalToolMsg <: JuliaEvalCall     # bt_julia_eval
     # The chat's TaskBar while the run is in it (membership IS liveness, as for
     # a background bash); `nothing` otherwise.
     task_bar::Union{TaskBar,Nothing}
-    # Persisted to chat.md already: a run's card can be closed by its tool call
+    # Persisted to the history already: a run's card can be closed by its tool call
     # and again when the run ends, and history must hold it once.
     closed::Bool
 end
@@ -1269,7 +1272,7 @@ mutable struct JsonToolMsg <: MCPToolMsg              # answers with one JSON bl
     tool_name::String             # several tools share this card; see MCP_MSG_TYPES
 end
 
-# Text that becomes a tool's title: one line without backticks, because chat.md
+# Text that becomes a tool's title: one line without backticks, because the history
 # keeps a title on one line between backticks.
 one_line_title(t::AbstractString) = String(strip(replace(replace(t, '`' => ""), r"\s+" => " ")))
 
@@ -1430,18 +1433,18 @@ function build_mcp_msg(T::Type{<:Union{GenericMCPToolMsg,JsonToolMsg,ProcessTool
     return T(message, String(server), String(tool_name))
 end
 
-# What a reopened chat rebuilds from chat.md (`load_history`). An MCP card with
-# nothing live behind it comes back typed, so its body looks as it did; every
-# other MCP call stays generic. The persisted title is kept, not reset to the
+# What a reopened chat rebuilds from its history (`load_history`). An MCP card
+# with nothing live behind it comes back typed, so its body looks as it did;
+# every other MCP call stays generic. The kept title is kept, not reset to the
 # tool's name.
 restored_tool_msg(kind::AbstractString, name::AbstractString, message::Message) =
     restored_tool_msg(mcp_msg_type(name), kind, name, message)
 # A subagent comes back as one, with what its launch result said, so a
 # SendMessage after the restart can put it back in the bar (`revive_subagent!`).
 function restored_tool_msg(kind::AbstractString, name::AbstractString, message::Message,
-                           chat_dir::AbstractString)
+                           history::ChatHistory)
     name == "Task" || return restored_tool_msg(kind, name, message)    # a TaskToolMsg's `tool_key`
-    stored = load_tool_file(chat_dir, message.id)
+    stored = tool_body(history, message.id)
     stored === nothing && return TaskToolMsg(message)
     input = get(stored, "rawInput", Dict{String,Any}())
     resp = get(stored, "toolResponse", Dict{String,Any}())
@@ -2019,9 +2022,9 @@ function finalize!(m::BashToolMsg)
     h.finished_at === nothing && (h.finished_at = time())
     n = bg_line_count(m)
     h.status == "failed" || (h.summary = "done · $n line$(n == 1 ? "" : "s")")
-    write_bg_content!(model.chat_dir, m)
+    write_bg_content!(model.history, m)
     try
-        append_tool(model.chat_session, m)
+        append_block(model.chat_session, m)
     catch e
         @warn "append_tool for finished bg task failed" id = h.id exception = e
     end
@@ -2037,7 +2040,7 @@ function finalize!(m::TodoListMsg)
     s.live_todo[] === m && (s.live_todo[] = nothing)
     m.finished_at === nothing && (m.finished_at = time())
     send!(chat, m)                        # render the finalized list as history
-    append_plan(chat.chat_session, m)
+    append_block(chat.chat_session, m)
     return nothing
 end
 
@@ -2259,8 +2262,8 @@ end
 #
 # Exception: edit tools embed a small "preview" HTML snippet in the header
 # itself so the user can skim what changed without expanding the body.
-# `chat_dir` is needed so we can read the persisted DiffContent from disk;
-# pass "" when no on-disk content is available (preview is then omitted).
+# `history` is needed so we can read the kept DiffContent; pass `nothing` when
+# there is none (preview is then omitted).
 #
 # Dispatches on the abstract `ToolMsg` — the four header fields plus
 # `started_at` / `finished_at` are shared across every concrete variant.
@@ -2286,12 +2289,12 @@ tool_key(::JuliaRestartToolMsg)      = "bt_julia_restart"
 tool_key(::JuliaListSessionsToolMsg) = "bt_julia_list_sessions"
 tool_key(::JuliaWaitToolMsg)         = "bt_julia_wait"
 
-# A card whose header depends on its call or result gets them back from the files
-# beside the chat when it was rebuilt from chat.md. Default: nothing to restore.
-restore_call!(::ToolMsg, ::AbstractString) = nothing
+# A card whose header depends on its call or result gets them back from the
+# history when a reload rebuilt it. Default: nothing to restore.
+restore_call!(::ToolMsg, ::Union{ChatHistory,Nothing}) = nothing
 
-function tool_header_dict(m::ToolMsg, chat_dir::AbstractString="")
-    restore_call!(m, chat_dir)
+function tool_header_dict(m::ToolMsg, history::Union{ChatHistory,Nothing} = nothing)
+    restore_call!(m, history)
     pretty_title, server = pretty_tool_title(tool_title(m))
     d = Dict{String,Any}(
         "type" => "tool",
@@ -2313,27 +2316,27 @@ function tool_header_dict(m::ToolMsg, chat_dir::AbstractString="")
         "taskbar" => is_taskbar_item(m),
     )
     tool_finished_at(m) === nothing || (d["finished_at"] = tool_finished_at(m))
-    augment_header!(d, m, chat_dir)
+    augment_header!(d, m, history)
     return d
 end
 
 # Per-variant tweaks. The typed variants opt in to their extras here.
-function augment_header!(d::Dict, m::BuiltinToolMsg, chat_dir::AbstractString)
+function augment_header!(d::Dict, m::BuiltinToolMsg, history::Union{ChatHistory,Nothing})
     # The real file path for claude's native tools (Read/Edit/Write title
     # display strings; the path is in raw_input.file_path) — feeds the ✎
     # editable derivation in augment_generic_header!.
     hint = tool_path_hint(m)
     hint === nothing || (d["path_hint"] = hint)
-    augment_generic_header!(d, chat_dir)
+    augment_generic_header!(d, history)
 end
-function augment_header!(d::Dict, m::BashToolMsg, chat_dir::AbstractString)
+function augment_header!(d::Dict, m::BashToolMsg, history::Union{ChatHistory,Nothing})
     m.is_background && (d["background"] = true)
     # Live bash always shows a stop (CSS hides it once the pill finishes).
     d["stoppable"] = true
     # History reload drops the in-RAM description — recover it from the
-    # persisted rawInput so old bash pills keep their readable title.
-    if (m.description === nothing || isempty(m.description)) && !isempty(chat_dir)
-        ri = stored_raw_input(chat_dir, tool_id(m))
+    # kept rawInput so old bash pills keep their readable title.
+    if (m.description === nothing || isempty(m.description)) && history !== nothing
+        ri = stored_raw_input(history, tool_id(m))
         if ri isa AbstractDict
             v = get(ri, "description", nothing)
             v isa AbstractString && !isempty(v) && (m.description = String(v))
@@ -2345,9 +2348,9 @@ function augment_header!(d::Dict, m::BashToolMsg, chat_dir::AbstractString)
         # the header tooltip.
         isempty(m.command) || (d["command"] = m.command)
     end
-    augment_generic_header!(d, chat_dir)
+    augment_generic_header!(d, history)
 end
-function augment_header!(d::Dict, m::TaskToolMsg, chat_dir::AbstractString)
+function augment_header!(d::Dict, m::TaskToolMsg, history::Union{ChatHistory,Nothing})
     m.is_background && (d["background"] = true)
     d["stoppable"] = true
     d["dismiss_only"] = true
@@ -2365,7 +2368,7 @@ function augment_header!(d::Dict, m::TaskToolMsg, chat_dir::AbstractString)
         d["task_feed"] = [entry_wire(e) for e in entries]
         d["task_feed_total"] = m.activity_seq
     end
-    augment_generic_header!(d, chat_dir)
+    augment_generic_header!(d, history)
 end
 # Mirrors BonitoMCP's DEFAULT_TIMEOUT / Pkg auto-disable (session.jl) so the
 # badge shows what the server will actually do when no explicit timeout rides
@@ -2444,7 +2447,7 @@ function mcp_input_extras!(d::Dict, m::MCPToolMsg)
     return d
 end
 
-function augment_header!(d::Dict, m::MCPToolMsg, chat_dir::AbstractString)
+function augment_header!(d::Dict, m::MCPToolMsg, history::Union{ChatHistory,Nothing})
     # Server already lives in `d` from `pretty_tool_title`, but the stored one
     # is more authoritative — prefer it. The title is the bare tool name (the
     # TYPE, via tool_key).
@@ -2459,7 +2462,7 @@ function augment_header!(d::Dict, m::MCPToolMsg, chat_dir::AbstractString)
     # manual click post-reload (dead transcript where the live run showed
     # the result). Content via the render cache (disk fallback) — the
     # composed ToolMsg holds it on the inner Message, not as a field here.
-    let content = tool_content_for_render(m, chat_dir)
+    let content = tool_content_for_render(m, history)
         auto_expand_body(m, content) && (d["expand"] = true)
         auto_expand_full(m, content) && (d["expand_full"] = true)
         live_result_embed(m, content) && (d["live_embed"] = true)
@@ -2468,41 +2471,40 @@ function augment_header!(d::Dict, m::MCPToolMsg, chat_dir::AbstractString)
     # editable derivation in augment_generic_header! below.
     hint = tool_path_hint(m)
     hint === nothing || (d["path_hint"] = hint)
-    augment_generic_header!(d, chat_dir)
+    augment_generic_header!(d, history)
 end
 
 # `bt_show` auto-expand is shared across the generic tool variants and depends
-# on persisted on-disk content, so it lives here once. Edit-tool previews used
+# on the kept content, so it lives here once. Edit-tool previews used
 # to be HTML strings emitted here too, but that "all `-` then all `+`" view
 # was misleading and divergent from the body's diff. Edit tools now auto-mount
 # their diffs as their body (see `auto_expand_body` for the eager-mount, and
 # `diff_section` for the capped height); no separate HTML preview.
-function augment_generic_header!(d::Dict, chat_dir::AbstractString)
-    if !isempty(chat_dir)
-        content = load_tool_content(chat_dir, d["id"])
-        # bt_show references auto-expand the pill; inline image content
-        # (Read on a PNG, …) only ships its mime — the client's Native
-        # Images mode decides the depiction.
-        has_show_reference(content) && (d["expand"] = true)
-        mime = tool_media_mime(content)
-        mime === nothing || (d["show_mime"] = mime)
-        # A picture whose bytes are in the content: its size, for the body's
-        # placeholder before the body arrives (measured_sizes.jl).
-        size = tool_media_size(content)
-        size === nothing || (d["media"] = [size...])
-        # Path-link affordance: a file the plotpane Monaco editor can open
-        # (the tool title renders as a clickable link). The in-RAM path
-        # hint (live ToolMsg raw_input) takes precedence; the persisted one
-        # covers headers rebuilt after a history reload.
-        if !haskey(d, "path_hint")
-            hint = stored_path_hint(chat_dir, String(d["id"]))
-            hint === nothing || (d["path_hint"] = hint)
-        end
-        ep = editable_path_from(d, content)
-        if ep !== nothing
-            d["editable"]  = true
-            d["edit_path"] = ep
-        end
+augment_generic_header!(d::Dict, ::Nothing) = d
+function augment_generic_header!(d::Dict, history::ChatHistory)
+    content = load_tool_content(history, d["id"])
+    # bt_show references auto-expand the pill; inline image content
+    # (Read on a PNG, …) only ships its mime — the client's Native
+    # Images mode decides the depiction.
+    has_show_reference(content) && (d["expand"] = true)
+    mime = tool_media_mime(content)
+    mime === nothing || (d["show_mime"] = mime)
+    # A picture whose bytes are in the content: its size, for the body's
+    # placeholder before the body arrives (measured_sizes.jl).
+    size = tool_media_size(content)
+    size === nothing || (d["media"] = [size...])
+    # Path-link affordance: a file the plotpane Monaco editor can open
+    # (the tool title renders as a clickable link). The in-RAM path
+    # hint (live ToolMsg raw_input) takes precedence; the kept one
+    # covers headers rebuilt after a history reload.
+    if !haskey(d, "path_hint")
+        hint = stored_path_hint(history, String(d["id"]))
+        hint === nothing || (d["path_hint"] = hint)
+    end
+    ep = editable_path_from(d, content)
+    if ep !== nothing
+        d["editable"]  = true
+        d["edit_path"] = ep
     end
     return d
 end
@@ -2584,7 +2586,7 @@ end
 # Split a UserMsg's text into (display_text, attachment_rel_paths) around the
 # "[attached files in this message]" suffix `process_attachments!` appends.
 # Deriving the list from the TEXT (rather than a struct field) means replayed
-# history from chat.md — where the suffix is the persisted form — renders
+# history from the database — where the suffix is the persisted form — renders
 # inline images exactly like a live send, with no migration.
 function split_attachment_suffix(text::AbstractString)
     marker = "[attached files in this message]"
@@ -2614,14 +2616,14 @@ end
 # Same shape used by msg_to_dict so the JS virtual-scroll renderer treats
 # all messages uniformly. The `cwd` argument is only consulted for ToolMsg
 # (to render the edit preview); other variants ignore it.
-function msg_to_dict(m::UserMsg, _chat_dir::AbstractString="")
+function msg_to_dict(m::UserMsg, ::Union{ChatHistory,Nothing} = nothing)
     d = Dict{String,Any}("type" => "user", "text" => m.text,
                          "queued" => m.queued, "queue_pos" => m.queue_pos,
                          "auto" => m.auto)
     # Attachments render in the bubble, images inline and other files as chips:
     # swap the raw suffix block for an `attachments` list the JS gallery
     # understands. The full text (with the suffix) still goes to the agent
-    # prompt and chat.md untouched; only the wire/display form is split. A
+    # prompt and the history untouched; only the wire/display form is split. A
     # message naming something that is not an attachment stays in text form.
     m.chat === nothing && return d
     pid = m.chat.project_id
@@ -2644,26 +2646,26 @@ function msg_to_dict(m::UserMsg, _chat_dir::AbstractString="")
     return d
 end
 
-function msg_to_dict(m::AgentMsg, _chat_dir::AbstractString="")
+function msg_to_dict(m::AgentMsg, ::Union{ChatHistory,Nothing} = nothing)
     Dict{String,Any}("type" => "agent", "id" => m.id, "html" => ensure_html!(m))
 end
 
-function msg_to_dict(m::SummaryMsg, _chat_dir::AbstractString="")
+function msg_to_dict(m::SummaryMsg, ::Union{ChatHistory,Nothing} = nothing)
     Dict{String,Any}("type" => "summary", "id" => m.id, "html" => ensure_html!(m))
 end
 
-msg_to_dict(m::ToolMsg, chat_dir::AbstractString="") = tool_header_dict(m, chat_dir)
+msg_to_dict(m::ToolMsg, history::Union{ChatHistory,Nothing} = nothing) = tool_header_dict(m, history)
 
 # Thoughts are lazy-loaded: header carries only id + a size hint. JS asks for
 # the body via requestThoughtRender(id) when the user expands the <details>.
 # Avoids shipping potentially huge thinking transcripts on every range fetch.
-function msg_to_dict(m::ThoughtMsg, _chat_dir::AbstractString="")
+function msg_to_dict(m::ThoughtMsg, ::Union{ChatHistory,Nothing} = nothing)
     n = count('\n', m.text) + 1
     Dict{String,Any}("type" => "thought", "id" => m.id,
         "summary" => "$n $(n == 1 ? "line" : "lines")")
 end
 
-function msg_to_dict(m::TodoListMsg, _chat_dir::AbstractString="")
+function msg_to_dict(m::TodoListMsg, ::Union{ChatHistory,Nothing} = nothing)
     rows = join(["""<div class="bt-plan-entry">
         <span class="bt-plan-status">$(e.status == "completed" ? "✓" : e.status == "in_progress" ? "▶" : "○")</span>
         <span>$(e.content)</span></div>""" for e in m.entries])
@@ -2837,7 +2839,7 @@ Bonito.jsrender(session::Bonito.Session, m::ToolMsg) =
     tool_chat(m) === nothing ?
         Bonito.jsrender(session, Bonito.DOM.div("(tool)")) :
         Bonito.jsrender(session, render_tool_body(tool_chat(m).state, m, tool_chat(m).cwd,
-            tool_chat(m).chat_dir; project_id = tool_chat(m).project_id))
+            tool_chat(m).history; project_id = tool_chat(m).project_id))
 
 # A pre-v3 BonitoMCP worker echoed the code back in a ```julia fence and labelled
 # blocks ("result:" / "stdout:"); the current worker does neither (code is the
@@ -2939,7 +2941,7 @@ function Bonito.jsrender(session::Bonito.Session, m::JuliaEvalCall)
     chat === nothing && return Bonito.jsrender(session,
         DOM.div(DOM.div("(no live session)"; class = "bt-tool-empty"); class = "bt-eval-body"))
 
-    content   = tool_content_for_render(m, chat.chat_dir)
+    content   = tool_content_for_render(m, chat.history)
     # bt_julia_continue carries NO code (it reattaches to the original eval,
     # whose card sits above with the source) — an empty Monaco box under a
     # "Code" heading helps nobody, so the section only renders when `m.code`
@@ -3078,36 +3080,36 @@ function eval_result_node(m::JuliaEvalCall, v)
         remote_result(chat.state, v.payload, chat.project_id);class="bt-output-card"))
 end
 
-# Load the persisted ACP params for `tool_id` and parse the content array back
-# into TextContent / DiffContent / ImageContent. Returns an empty vector if
-# there's no saved snapshot (e.g. history loaded from chat.md but the tools/
-# directory was never created on this server).
-function load_tool_content(chat_dir::AbstractString, tool_id::AbstractString)
-    params = load_tool_file(String(chat_dir), String(tool_id))
+# The kept body of `tool_id` with its content array parsed back into
+# TextContent / DiffContent / ImageContent. Empty when the history has no body
+# for it, or there is no history (a message outside any chat).
+function load_tool_content(history::ChatHistory, tool_id::AbstractString)
+    params = tool_body(history, tool_id)
     params === nothing && return Any[]
     raw = get(params, "content", nothing)
     raw === nothing && return Any[]
     return Any[parse_tool_content_item(c) for c in raw if c isa AbstractDict]
 end
+load_tool_content(::Nothing, ::AbstractString) = Any[]
 
 # Two-tier content lookup for `render_tool_body`. RAM first: the chat's
 # `tool_content_cache` carries the most recent snap content for every live
 # tool, populated by `process_update!` for each snap (including empty initial
-# ones). Disk fallback covers history reload after a server restart, where
-# the cache is empty but `tools/<id>.json` still has the persisted state.
+# ones). The history covers a reload after a server restart, where the cache
+# is empty but the tool's body was kept.
 #
 # The cache is authoritative for live tools — if a tool is in the cache with
 # empty content, that genuinely means "the agent has not yet delivered any
-# content for this tool", NOT "look on disk for a stale copy". The disk read
-# only fires when the tool was never seen live by this server process
-# (history reload from chat.md). Critically: this removes the
-# "(no body — tool details not persisted)" race where an early expand hit
-# disk before `persist_tool_content!` finished writing the first snap.
-function tool_content_for_render(m::ToolMsg, chat_dir::AbstractString)
+# content for this tool", NOT "look in the history for a stale copy". The
+# history read only fires when the tool was never seen live by this server
+# process. Critically: this removes the "(no body — tool details not
+# persisted)" race where an early expand read the history before
+# `persist_tool_content!` had stored the first snap.
+function tool_content_for_render(m::ToolMsg, history::Union{ChatHistory,Nothing})
     # `tool_content_cache` is a plain Dict shared across per-session views and
     # written by the consumer task; a concurrent read during a rehash is a data
-    # race (T8). Guard the lookup under the chat's lock; the disk fallback runs
-    # off-lock (it's I/O and the key was absent under the lock).
+    # race (T8). Guard the lookup under the chat's lock; the history read runs
+    # off-lock (the key was absent under the lock).
     chat = tool_chat(m)
     if chat !== nothing
         id = tool_id(m)
@@ -3117,7 +3119,7 @@ function tool_content_for_render(m::ToolMsg, chat_dir::AbstractString)
         end
         hit === nothing || return hit
     end
-    return load_tool_content(chat_dir, tool_id(m))
+    return load_tool_content(history, tool_id(m))
 end
 
 # Cap on how many tool bodies the in-RAM cache keeps. Every entry is also on
@@ -3946,9 +3948,9 @@ function shown_file(state::ServerState, project_id::AbstractString,
 end
 
 function render_tool_body(state::ServerState, m::ToolMsg, cwd::AbstractString,
-    chat_dir::AbstractString=cwd;
+    history::Union{ChatHistory,Nothing} = nothing;
     project_id::AbstractString="")
-    content = tool_content_for_render(m, chat_dir)
+    content = tool_content_for_render(m, history)
     # Live tool whose content hasn't arrived yet (user expanded mid-stream
     # before any snap with content reached us). Render a quiet placeholder
     # instead of the alarming "details not persisted" message — the client asks
@@ -4039,7 +4041,7 @@ function edit_diff_from_input(m::EditToolMsg)
     fp, old, new = m.file_path, m.old_string, m.new_string
     if isempty(old) && isempty(new)
         chat = tool_chat(m)
-        ri = chat === nothing ? nothing : stored_raw_input(chat.chat_dir, tool_id(m))
+        ri = chat === nothing ? nothing : stored_raw_input(chat.history, tool_id(m))
         ri === nothing && return nothing
         isempty(fp) && (fp = String(get(ri, "file_path", "")))
         old = String(get(ri, "old_string", ""))
@@ -4093,14 +4095,14 @@ end
 
 # ── The message is the streaming target ─────────────────────────────────────
 # Each `ChatMsg` carries a `chat` back-ref (set when it goes live). The three
-# sinks — in-memory store, browser (comm), disk (chat.md) — are each expressed
+# sinks — in-memory store, browser (comm), the history — are each expressed
 # ONCE here, as common verbs:
 #
 #   send!(chat, m)     store + emit the "new" wire event       (render a bubble)
 #   append!(m, chunk)  grow the bubble's text + emit "chunk"   (stream into it)
-#   close(m)           persist to chat.md + emit the "*_final"  (finalize)
+#   close(m)           persist to the history + emit the "*_final"  (finalize)
 #
-# These are the ONLY things that touch `msgs_store` / `comm` / chat.md, and
+# These are the ONLY things that touch `msgs_store` / `comm` / the history, and
 # they all run on the single `run_chat!` consumer task — so the lock degenerates
 # to a brief Vector guard around the `msgs_store` push (the read-only comm
 # handlers read it concurrently), not a mutation funnel.
@@ -4178,29 +4180,29 @@ Base.append!(m::UserMsg, t::AbstractString) = (m.text *= t; chat_emit(m.chat, wi
 Base.append!(m::SummaryMsg, t::AbstractString) =
     (@lock MARKDOWN_LOCK begin; m.text *= t; m.html = ""; end; m)
 
-# Finalize a message: persist to chat.md (per-type writer) + emit its closing
+# Finalize a message: persist to the history (per-type writer) + emit its closing
 # event. UserMsg / TodoListMsg have no `*_final` event; a ToolMsg only persists once
 # it reaches a terminal status. AgentMsg builds its rendered html ONCE here so
 # later `msgs.request` round-trips (scroll-back, re-mount) reuse the cache.
 function Base.close(m::AgentMsg)
     # Idempotent: the orphan sweep can race with `process_update!`'s own
     # close-in-finally. Without this guard a second close would re-append to
-    # chat.md (not idempotent on disk) and re-emit `agent_final` to JS.
+    # the history (not idempotent) and re-emit `agent_final` to JS.
     m.in_flight || return nothing
     m.in_flight = false
     ensure_html!(m)
-    finalize_agent(m.chat.chat_session, m)
+    append_block(m.chat.chat_session, m)
     chat_emit(m.chat, wire_final(m))
     return nothing
 end
 function Base.close(m::ThoughtMsg)
     m.in_flight || return nothing
     m.in_flight = false
-    append_thought(m.chat.chat_session, m)
+    append_block(m.chat.chat_session, m)
     chat_emit(m.chat, wire_final(m))
     return nothing
 end
-Base.close(m::UserMsg) = (append_user(m.chat.chat_session, m); nothing)
+Base.close(m::UserMsg) = (append_block(m.chat.chat_session, m); nothing)
 # Persist only. The previous version also stamped `finished_at = time()`,
 # which made every just-created TodoListMsg immediately stop being "live"
 # and broke cross-turn absorption (the next TodoWrite found the prior
@@ -4214,14 +4216,14 @@ Base.close(m::UserMsg) = (append_user(m.chat.chat_session, m); nothing)
 # brand-new plan with pending entries lands non-live and the JS taskbar
 # misses it. Ending a list is `seal_live_todo!`, NOT this close.
 Base.close(m::TodoListMsg) =
-    (append_plan(m.chat.chat_session, m); nothing)
+    (append_block(m.chat.chat_session, m); nothing)
 
 # Close is TOTAL: every reachable status finalizes. If the status isn't already
 # terminal (cancel mid-tool, EOF, an upstream backstop that closed `updates`
 # without a final snap), treat that as failure — flip to "failed", emit one
 # trailing `tool_update` so the browser freezes the timer + stops the pulse,
 # then persist. The old guarded form silently no-op'd on non-terminal status,
-# which left the bubble pulsing forever AND skipped the chat.md append (so a
+# which left the bubble pulsing forever AND skipped the history append (so a
 # reload couldn't show the tool either). Callers should not need to satisfy a
 # precondition on `status` — that's exactly the "wrong-by-construction" shape
 # we're trying to avoid here.
@@ -4229,7 +4231,7 @@ Base.close(m::TodoListMsg) =
 # one-line trace — fold "N steps, finished HH:MM" into the summary BEFORE the
 # terminal emit/persist below. Guarded by `feed_summarized`: close is not
 # once-only for a Task pill (per-tool drain finally + user stop / orphan
-# sweep can each reach it), and the chat.md append must not double the note.
+# sweep can each reach it), and the history append must not double the note.
 stamp_feed_summary!(::ToolMsg) = nothing
 function stamp_feed_summary!(m::TaskToolMsg)
     (m.feed_summarized || m.activity_seq == 0) && return nothing
@@ -4260,10 +4262,10 @@ function Base.close(m::ToolMsg)
             "summary" => h.summary, "finished_at" => h.finished_at))
     end
     h.finished_at === nothing && (h.finished_at = time())
-    append_tool(h.chat.chat_session, m)
+    append_block(h.chat.chat_session, m)
     nothing
 end
-Base.close(m::SummaryMsg) = (ensure_html!(m); append_summary(m.chat.chat_session, m); chat_emit(m.chat, wire_final(m)); nothing)
+Base.close(m::SummaryMsg) = (ensure_html!(m); append_block(m.chat.chat_session, m); chat_emit(m.chat, wire_final(m)); nothing)
 
 # ── Wire-dict builders (the browser protocol; byte-identical to before) ─────
 # CommonMark for rendering — `Bonito.bonito_parser()` already turns on the
@@ -4428,8 +4430,8 @@ wire_new(::ChatModel, m::ThoughtMsg) = msg_to_dict(m)
 # Delegates to msg_to_dict so a live send gets the same inline-attachment
 # split as a history reload.
 wire_new(::ChatModel, m::UserMsg) = msg_to_dict(m)
-wire_new(model::ChatModel, m::ToolMsg) = tool_header_dict(m, model.chat_dir)
-wire_new(model::ChatModel, m::TodoListMsg) = msg_to_dict(m, model.chat_dir)
+wire_new(model::ChatModel, m::ToolMsg) = tool_header_dict(m, model.history)
+wire_new(model::ChatModel, m::TodoListMsg) = msg_to_dict(m, model.history)
 # Summary opens as a centered placeholder; `close` ships the rendered html
 # (targeted by id — see `onSummaryFinal` in bonitoagents.js).
 wire_new(::ChatModel, m::SummaryMsg) =
@@ -4865,7 +4867,7 @@ function process_update!(b::ToolMsg, m::AgentClientProtocol.ToolCall; from::Int 
         # single window that the end-of-turn orphan sweep existed to cover, for
         # one line. Under the try it closes itself, where the failure happens.
         pin_tool!(h.chat, b)
-        persist_tool_content!(h.chat.chat_dir, m)
+        persist_tool_content!(h.chat.history, m)
         cache_tool_content!(h.chat, m.id, m.content)
         # The "new" wire event (send!, inside process!) fired BEFORE this
         # initial persist, so content-derived header extras — ✎ editable,
@@ -4903,7 +4905,7 @@ function process_update!(b::ToolMsg, m::AgentClientProtocol.ToolCall; from::Int 
             # Stamp `finished_at` on terminal-transition so the live timer freezes.
             prev_status in ("completed", "failed") || !(h.status in ("completed", "failed")) ||
                 (h.finished_at = time())
-            persist_tool_content!(h.chat.chat_dir, snap)
+            persist_tool_content!(h.chat.history, snap)
             cache_tool_content!(h.chat, snap.id, snap.content)
             # Per-type extraction from THIS snap (e.g. an eval call pulls the
             # streamed arguments off the snap for the code/env extras;
@@ -5123,7 +5125,7 @@ function process_update!(b::BashToolMsg, m::AgentClientProtocol.ToolCall; from::
     h = b.message
     try
         pin_tool!(h.chat, b)          # inside the try — see the ToolMsg method
-        persist_tool_content!(h.chat.chat_dir, m)
+        persist_tool_content!(h.chat.history, m)
         AgentClientProtocol.each_update(m) do snap
             h.status  = snap.status
             h.title   = snap.title
@@ -5139,7 +5141,7 @@ function process_update!(b::BashToolMsg, m::AgentClientProtocol.ToolCall; from::
                 # tick (`taskbar_slot_label`), so the human description shows up
                 # once it streams in — no explicit re-pin needed.
             end
-            persist_tool_content!(h.chat.chat_dir, snap)
+            persist_tool_content!(h.chat.history, snap)
             # Detect a background launch from the RESULT ("…running in background…
             # Output is being written to: <path>"), NOT from rawInput's
             # `run_in_background` — some agent builds don't forward it, so
@@ -5235,11 +5237,10 @@ bg_worker_id(state::ServerState, model::ChatModel) =
             state.projects[][pid].worker_id
     end
 
-function write_bg_content!(chat_dir::AbstractString, m::BashToolMsg)
+function write_bg_content!(history::ChatHistory, m::BashToolMsg)
     body = isempty(strip(m.command)) ? m.bg_text : "\$ $(m.command)\n\n$(m.bg_text)"
-    open(tool_file(chat_dir, tool_id(m)), "w") do io
-        JSON.print(io, Dict{String,Any}("content" => [Dict{String,Any}("type" => "text", "text" => body)]))
-    end
+    store_tool!(history, tool_id(m),
+        Dict{String,Any}("content" => [Dict{String,Any}("type" => "text", "text" => body)]))
     return nothing
 end
 
@@ -5252,7 +5253,7 @@ function write_bg_content_soon!(model::ChatModel, m::BashToolMsg)
     m.watch.write_pending = true
     Timer(1.0) do _
         m.watch.write_pending = false
-        write_bg_content!(model.chat_dir, m)
+        write_bg_content!(model.history, m)
     end
     return nothing
 end
@@ -5382,10 +5383,10 @@ process_update!(b::TodoListMsg, ::AgentClientProtocol.TodoWriteCall; from::Int =
 # entries crossed out). Each update mutates that one list. Only when it
 # finishes (all entries done) or zombies (turn ends/cancelled with items
 # still open) does it become a chat-history bubble (`finalize_todo!` →
-# `send!`), persisted to chat.md exactly once.
+# `send!`), persisted to the history exactly once.
 #
 # SINGLE CHANNEL: real claude-agent-acp reports todos exclusively as `plan`
-# SessionUpdates (verified on a live session's acp.jsonl — 26 plan updates,
+# SessionUpdates (verified on a live session's ACP log — 26 plan updates,
 # 0 TodoWrite tool_calls). The TodoWrite tool_call path is therefore inert:
 # its entries also suffer the streamed-rawInput emptiness at announcement.
 # Ignoring it is now literally nothing to do — the message folds its own stream,
@@ -5423,7 +5424,7 @@ function seal_live_todo!(chat::ChatModel)
     m.finished_at === nothing || return nothing
     in_taskbar(m) && return finished!(m)
     m.finished_at = time()
-    append_plan(m.chat.chat_session, m)
+    append_block(m.chat.chat_session, m)
     chat_emit(m.chat, plan_update_dict(m))
     return nothing
 end
@@ -5476,7 +5477,7 @@ function process_todo!(chat::ChatModel, entries)
         # bubbles are themselves stripped, so bubble N only tells task N's
         # story — a one-bubble-back lookup would let items from task N-1 leak
         # back into task N+1's card. Each bubble's own `hidden` set is folded
-        # in as belt-and-suspenders for the in-memory case; after a chat.md
+        # in as belt-and-suspenders for the in-memory case; after a history
         # reload (hidden not persisted) the union over entries alone already
         # covers everything, since a stripped item is by construction
         # completed in some earlier bubble.
@@ -7048,9 +7049,9 @@ function start_chat_client!(model::ChatModel; replay_tail::Int = 200)
     # `msgs_store` (e.g. project synced to a different worker), so we arm a
     # one-shot history prelude that the next prompt consumes (`with_prelude`).
     prev_session_id = model.chat_session.session_id
-    # `on_frame` taps every raw ACP frame (both directions) into
-    # chat_dir/acp.jsonl — inspectable live via GET /acp-log/<project_id>.
-    on_frame = acp_frame_logger(model.chat_dir)
+    # `on_frame` keeps every raw ACP frame (both directions) in the chat's
+    # history — inspectable via GET /acp-log/<project_id>.
+    on_frame = acp_frame_logger(model.history)
     has_history = lock(() -> !isempty(model.msgs_store), model.lock)
     start!(model.agent; on_frame, replay_tail = has_history ? replay_tail : 0)
     if tail_misses_history(model)
@@ -7089,7 +7090,7 @@ function start_chat_client!(model::ChatModel; replay_tail::Int = 200)
             arm_history_replay!(model)
         end
     else
-        # claude resumed and re-streamed its history — reconcile into chat.md
+        # claude resumed and re-streamed its history — reconcile into the history
         # (keep ours canonical, adopt only what we're missing). Mutually
         # exclusive with the prelude: claude HAS memory here, so we never
         # double-feed it ours.
@@ -7385,10 +7386,10 @@ function with_prelude(model::ChatModel, text::AbstractString)
     return p * text
 end
 
-# ── Reconcile claude's resumed history into chat.md (keep ours, fill gaps) ───
+# ── Reconcile claude's resumed history into the history (keep ours, fill gaps) ───
 # On `session/load` claude re-streams the resumed session's full history (see
-# `ACP.replay_history`). `chat.md` is canonical, so we adopt only what we're
-# missing: the whole replay when chat.md is empty (importing a claude session),
+# `ACP.replay_history`). The stored history is canonical, so we adopt only what we're
+# missing: the whole replay when the stored history is empty (importing a claude session),
 # or the tail beyond our last recorded turn (e.g. the user used the Claude Code
 # CLI directly). Our history is always an in-order prefix of claude's — every
 # turn goes through claude — so we match the shared prefix and append the rest.
@@ -7414,7 +7415,7 @@ keep_in_history(::AgentClientProtocol.ModeUpdate)     = false
 keep_in_history(::AgentClientProtocol.UsageUpdate)    = false
 keep_in_history(::AgentClientProtocol.CommandsUpdate) = false
 
-# Does an existing (chat.md) message correspond to a replayed one? Tools key on
+# Does an existing (stored) message correspond to a replayed one? Tools key on
 # claude's tool_use id (the one id that survives the replay, stored as ToolMsg.id);
 # user/agent turns on text; plans on entries. Different shapes never match.
 msg_matches(a::ToolMsg,  b::AgentClientProtocol.ToolCall)     = tool_id(a) == b.id
@@ -7433,7 +7434,7 @@ msg_matches(a::TodoListMsg, b::AgentClientProtocol.TodoWriteCall) = plan_entries
 msg_matches(::ChatMsg,   ::AgentClientProtocol.Message)       = false
 
 # Ordered content SUBSEQUENCE, statuses ignored. Exact (content, status)
-# equality is unattainable for plans on two counts: the chat.md round-trip
+# equality is unattainable for plans on two counts: the history round-trip
 # maps `in_progress` to `pending` (history_block writes only [x]/[ ]), and a
 # stored bubble may be display-stripped of finished carry-over
 # (`process_todo!`) while the replay re-sends claude's full cumulative list.
@@ -7522,7 +7523,7 @@ function plan_reconcile(existing::AbstractVector, candidates::AbstractVector,
 end
 
 # Convert one replayed ACP message into its stored ChatMsg form — NO store or
-# chat.md mutation here (the caller decides between the append fast path and
+# history mutation here (the caller decides between the append fast path and
 # the splice/rewrite path). The only side effect is the id-keyed tool-content
 # file, which is position-independent.
 replayed_to_msg(model::ChatModel, m::AgentClientProtocol.AgentMessage) =
@@ -7535,7 +7536,7 @@ function replayed_to_msg(model::ChatModel, m::AgentClientProtocol.UserMessage)
     return is_summary_text(t) ? SummaryMsg(t) : UserMsg(shared(model), t)
 end
 function replayed_to_msg(model::ChatModel, m::AgentClientProtocol.ToolCall)
-    isempty(m.content) || persist_tool_content!(model.chat_dir, m)
+    isempty(m.content) || persist_tool_content!(model.history, m)
     msg = replayed_tool_msg(m)
     # The call is finished, but its background run can reconnect later. Adopt
     # it into the shared chat just like a live tool, so its taskbar and stream
@@ -7630,13 +7631,13 @@ function reconcile_replay!(model::ChatModel, replay)
         if plan.mode == :diverged
             # Nothing anchors: the stored transcript and claude's session have
             # genuinely diverged. The jsonl is the source of truth — rebuild
-            # the visible history from the replay, keep the old transcript on
-            # disk, and say so with a visible separator instead of guessing a
-            # merge (the poisoned-merge failure this replaces).
-            bak = backup_history!(model.chat_session)
+            # the visible history from the replay, keep the old transcript as
+            # the chat's backup, and say so with a visible separator instead of
+            # guessing a merge (the poisoned-merge failure this replaces).
+            kept = backup_history!(model.chat_session)
             sep = SummaryMsg("History reloaded from the live session — the stored " *
                              "transcript had diverged" *
-                             (bak === nothing ? "." : " (previous transcript kept at $(basename(bak)))."))
+                             (kept == 0 ? "." : " (the previous $kept messages are kept as the chat's backup)."))
             pending_tail = collect(ChatMsg, existing[(end - npending + 1):end])
             empty!(existing)
             push!(existing, sep)
@@ -7648,8 +7649,8 @@ function reconcile_replay!(model::ChatModel, replay)
         end
         # :append — adopted history goes after the known prefix. With no
         # pending bubbles that's the store END: plain append, exactly the old
-        # fast path (chat.md appends, count bump). With pending bubbles it's a
-        # SPLICE before them, and chat.md must be rebuilt in store order.
+        # fast path (history appends, count bump). With pending bubbles it's a
+        # SPLICE before them, and the history must be rebuilt in store order.
         if plan.insert_at == length(existing)
             append!(existing, adopted)
             for msg in adopted
@@ -8812,7 +8813,7 @@ end
 # as a base64 + mime payload in the "send" comm event. This helper saves
 # each one to `<cwd>/.bt-attachments/<ts>-<short>.<ext>` so:
 #   1. The bubble's UserMsg text carries a `[attached: …]` reference that
-#      survives chat.md replay (claude can `Read` the file on resume).
+#      survives a history replay (claude can `Read` the file on resume).
 #   2. The worker mirror has the same file when send_file_to_worker! lands.
 #   3. The multimodal blocks let claude see the image *right now* without
 #      doing an extra Read tool call.
@@ -9569,13 +9570,13 @@ function handle_command!(model::ChatModel, session::Session, cmd::EditFileComman
             idx === nothing ? nothing : model.msgs_store[idx]
         end
         msg === nothing && return nothing
-        content = tool_content_for_render(msg, model.chat_dir)
+        content = tool_content_for_render(msg, model.history)
         pretty_title, _ = pretty_tool_title(tool_title(msg))
         hd = Dict{String,Any}("kind" => tool_kind(msg), "title" => pretty_title)
         # Live raw_input first; persisted rawInput covers history-reloaded
         # pills whose in-RAM arguments are gone.
         hint = tool_path_hint(msg)
-        hint === nothing && (hint = stored_path_hint(model.chat_dir, tool_id(msg)))
+        hint === nothing && (hint = stored_path_hint(model.history, tool_id(msg)))
         hint === nothing || (hd["path_hint"] = hint)
         editable_path_from(hd, content)
     end

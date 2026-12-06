@@ -752,15 +752,14 @@ function update_from_snap!(b::ProcessToolMsg, snap)
     return nothing
 end
 
-# Rebuilt from chat.md, the card has its persisted title and summary; a chat written
+# Rebuilt by a reload, the card has its kept title and summary; a chat written
 # before this card has only "bt_process" and a byte count there. Both are redone
-# from the call and the result stored beside the chat.
-function restore_call!(m::ProcessToolMsg, chat_dir::AbstractString)
-    (isempty(chat_dir) || m.reply !== nothing || !(tool_status(m) in ("completed", "failed"))) &&
-        return nothing
-    raw = stored_raw_input(chat_dir, tool_id(m))
+# from the call and the result the history kept.
+function restore_call!(m::ProcessToolMsg, history::ChatHistory)
+    (m.reply !== nothing || !(tool_status(m) in ("completed", "failed"))) && return nothing
+    raw = stored_raw_input(history, tool_id(m))
     raw === nothing || apply_input!(m, raw)
-    content = tool_content_for_render(m, chat_dir)
+    content = tool_content_for_render(m, history)
     isempty(content) && return nothing
     adopt_reply!(m, content)
     isempty(m.action) || (m.message.title = process_title(m))

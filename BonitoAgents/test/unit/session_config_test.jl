@@ -135,8 +135,8 @@ end
 
 @testset "effective_session_config: hardcoded < global default < per-chat" begin
     st = BT.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
-    m0 = BT.ChatModel(st, mktempdir(); agent = BT.WorkerAgent(st, "w1", "/p"))   # no project
-    # No defaults, no project → the hardcoded base only.
+    m0 = BT.ChatModel(st, mktempdir(); project_id = "unrecorded", agent = BT.WorkerAgent(st, "w1", "/p"))
+    # No defaults, no project on record → the hardcoded base only.
     @test BT.effective_session_config(m0) ==
           Dict("mode" => BT.DEFAULT_PERMISSION_MODE, "effort" => BT.DEFAULT_EFFORT)
     # Global default overlays the base (and can ADD a model, which the base lacks).
@@ -160,7 +160,7 @@ end
 
 @testset "cache_config_options! stores only ConfigOptions, keeps the last good set" begin
     st = BT.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
-    m = BT.ChatModel(st, mktempdir(); agent = BT.WorkerAgent(st, "w1", "/p"))
+    m = BT.ChatModel(st, mktempdir(); project_id = "options", agent = BT.WorkerAgent(st, "w1", "/p"))
     @test st.last_config_options[] == Any[]
     BT.cache_config_options!(m, Any[real_model(), real_mode(), "non-config-kind"])
     @test [o.id for o in st.last_config_options[] if o isa ACP.ConfigOption] == ["model", "mode"]
@@ -266,7 +266,7 @@ end
 
 @testset "apply_config_pick! is a safe no-op without a live client" begin
     st = BT.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
-    chat = BT.ChatModel(st, mktempdir(); agent = BT.WorkerAgent(st, "w1", "/p"))
+    chat = BT.ChatModel(st, mktempdir(); project_id = "picks", agent = BT.WorkerAgent(st, "w1", "/p"))
     chat.session_meta[] = Any[ACP.parse_config_options(session_result())...]
     # No live client on the (never-started) agent → no-op, session_meta untouched.
     BT.apply_config_pick!(chat, "model", "sonnet")

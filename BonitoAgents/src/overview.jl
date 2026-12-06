@@ -16,7 +16,7 @@ struct ChatCardData
     msg_count   :: Int
     snippets    :: Vector{String}   # last user prompts, oldest first
     image       :: Any              # nothing | Bonito.Asset (persistent snapshot)
-    last_active :: Float64          # unix mtime of chat.md
+    last_active :: Float64          # unix time of the newest message
     status      :: Symbol           # chat_status: :offline | :online | :active
 end
 
@@ -29,7 +29,7 @@ function overview_user_snippet(provider::AgentProvider, text::AbstractString)
     return meaningful_title(provider, base)
 end
 
-# These messages come off disk (chat.md), so the wrapper rules that have to be
+# These messages come from the history, so the wrapper rules that have to be
 # peeled off them are the ones of the agent that WROTE them — Claude injects
 # `<system-reminder>` and friends, the others don't. Callers that have the
 # project pass `project_provider(p)`; the default stands for a caller that
@@ -49,8 +49,8 @@ function overview_snippets(msgs::Vector{ChatMsg};
     return out
 end
 
-# Messages + chat_dir for a project: the live model's store when the chat is
-# open (fresh, no re-parse), else the persisted chat.md history.
+# Messages + history of a chat: the live model's store when the chat is open
+# (fresh, nothing to read), else its transcript from the history.
 function overview_msgs(state::ServerState, p::ProjectInfo)
     model = @lock state.lock begin
         get(state.chat_models, p.id, nothing)
@@ -58,17 +58,17 @@ function overview_msgs(state::ServerState, p::ProjectInfo)
     if model !== nothing
         s = shared(model)
         msgs = lock(() -> copy(s.msgs_store), s.lock)
-        return msgs, model.chat_dir
+        return msgs, model.history
     end
-    chat_dir = chat_storage_dir(state, p.id, p.server_path)
-    return load_history(load_session(chat_dir, p.server_path)), chat_dir
+    history = ChatHistory(state.db, p.id)
+    return load_history(history), history
 end
 
 """
     recent_chat_cards(state; limit = OVERVIEW_LIMIT) -> Vector{ChatCardData}
 
-The last `limit` chats by activity (chat.md mtime — bumped on every persisted
-message, live or not), dismissed chats included: the overview is for finding
+The last `limit` chats by activity (when their newest message was stored, live
+or not), dismissed chats included: the overview is for finding
 past work, and opening a dismissed chat un-dismisses it.
 """
 function recent_chat_cards(state::ServerState; limit::Int = OVERVIEW_LIMIT)
@@ -81,7 +81,7 @@ function recent_chat_cards(state::ServerState; limit::Int = OVERVIEW_LIMIT)
     sort!(candidates; by = first, rev = true)
     cards = ChatCardData[]
     for (mt, p) in candidates[1:min(limit, length(candidates))]
-        msgs, chat_dir = overview_msgs(state, p)
+        msgs, _ = overview_msgs(state, p)
         push!(cards, ChatCardData(
             p.id,
             p.title[],
@@ -97,15 +97,11 @@ end
 """
     last_active(state, p) -> Float64
 
-When chat `p` was last active, as unix time: its transcript's mtime, bumped on
-every persisted message, live or not. 0 for a chat with no messages yet.
+When chat `p` was last active, as unix time: when its newest message was
+stored, live or not. 0 for a chat with no messages yet.
 """
-function last_active(state::ServerState, p::ProjectInfo)
-    # New-style storage only (state_dir/chats/<pid>); computed directly so
-    # listing never mkpaths a dir for chat-less projects.
-    f = joinpath(state.state_dir, "chats", p.id, "chat.md")
-    return isfile(f) ? mtime(f) : 0.0
-end
+last_active(state::ServerState, p::ProjectInfo) =
+    something(last_activity(ChatHistory(state.db, p.id)), 0.0)
 
 """
     relative_time_label(t) -> String
@@ -243,7 +239,8 @@ end
 # handlers would re-register on every refresh.
 #
 # Cost note for anyone adding a signal here: a rebuild runs `recent_chat_cards`,
-# which stats one `chat.md` per project and — for the `OVERVIEW_LIMIT` chats it
+# which asks the history for every project's newest message and — for the
+# `OVERVIEW_LIMIT` chats it
 # actually shows — copies each OPEN chat's `msgs_store` under its lock
 # (`overview_msgs`). That is bounded and fine at turn granularity (twice a turn,
 # six chats), but it is not free per frame: don't wire this to a signal that

@@ -20,7 +20,7 @@ function chat_icon_state(state::ServerState, p::ProjectInfo)
 end
 
 # Every file-backed picture in the chat, latest first: (worker file?, path).
-function chat_icon_candidates(state, p, msgs, chat_dir)
+function chat_icon_candidates(state, p, msgs, history::ChatHistory)
     candidates = Tuple{Bool,String}[]
     for (i, m) in enumerate(Iterators.reverse(msgs))
         i % 100 == 0 && yield()
@@ -31,7 +31,7 @@ function chat_icon_candidates(state, p, msgs, chat_dir)
                 push!(candidates, (false, joinpath(p.server_path, rel)))
             end
         elseif m isa ToolMsg && tool_key(m) == "bt_show"
-            content = tool_content_for_render(m, chat_dir)
+            content = tool_content_for_render(m, history)
             ref = find_show_reference(content)
             ref === nothing && continue
             path = parse_show_path(ref)
@@ -106,8 +106,8 @@ function select_chat_icon!(state, p, candidates::Vector{Tuple{Bool,String}}; for
     end
 end
 
-select_chat_icon!(state, p, msgs::AbstractVector, chat_dir) =
-    select_chat_icon!(state, p, chat_icon_candidates(state, p, msgs, chat_dir))
+select_chat_icon!(state, p, msgs::AbstractVector, history::ChatHistory) =
+    select_chat_icon!(state, p, chat_icon_candidates(state, p, msgs, history))
 
 # The automatic pick for a chat without an icon. Network work runs in the
 # background; a chat that has never shown a picture is rescanned only when its
@@ -118,15 +118,13 @@ function request_chat_icon!(state::ServerState, p::ProjectInfo)
     lock(state.lock) do
         icon.task !== nothing && !istaskdone(icon.task) && return
         icon.path !== nothing && return
-        history = joinpath(state.state_dir, "chats", p.id, "chat.md")
-        info = stat(history)
-        stamp = (info.mtime, info.size, worker_connected(state, p.worker_id))
+        stamp = (message_version(ChatHistory(state.db, p.id)), worker_connected(state, p.worker_id))
         icon.stamp == stamp && return
         icon.stamp = stamp
         icon.task = @async begin
             try
-                msgs, chat_dir = overview_msgs(state, p)
-                select_chat_icon!(state, p, msgs, chat_dir)
+                msgs, history = overview_msgs(state, p)
+                select_chat_icon!(state, p, msgs, history)
             catch e
                 @warn "could not choose chat icon" project = p.id exception = (e, catch_backtrace())
             finally

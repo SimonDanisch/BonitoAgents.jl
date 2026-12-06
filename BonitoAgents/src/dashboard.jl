@@ -441,12 +441,12 @@ function bring_up_project_session!(state::ServerState, p::ProjectInfo;
 
     # A RESUMED chat keeps its conversation only in claude's session — it replays
     # via `session/load` when the agent binds. Lazy binding defers that to the
-    # first turn, so a freshly imported chat (no server-side `chat.md` history
+    # first turn, so a freshly imported chat (no server-side history
     # yet) opens BLANK until the user types ("an old chat is sometimes empty").
     # When we're resuming and have no local history to show, bind the agent NOW
     # so the history replays straight away. Async so the chat view still mounts
     # instantly; the replayed `msgs.count` fills it in. (A chat that already has
-    # `chat.md` history renders it immediately and needs no eager bind — and
+    # stored history renders it immediately and needs no eager bind — and
     # skipping it there also avoids a needless `reconcile_replay!`.)
     # ALSO bind eagerly when we DO have local history but the session's jsonl
     # has advanced since our last reconcile (the user continued the session in
@@ -653,6 +653,7 @@ function delete_chat!(state::ServerState, p::ProjectInfo;
         save_projects!(state)
     end
     rm(joinpath(state.state_dir, "chats", p.id); recursive = true, force = true)
+    forget_chat!(ChatHistory(state.db, p.id))
     session_id === nothing || notify(state.discovered)
     notify_projects!(state)
     notify_chats!(state)

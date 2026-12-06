@@ -43,6 +43,12 @@ pieces fit together.
 - On a phone or touch screen the taskbar can be hidden: its capsule counts the
   tasks ("3 tasks"), and a tap hides every row or shows them again. The browser
   remembers it.
+- The server keeps every chat's history in one database,
+  `<state dir>/bonitoagents.sqlite`: the transcript, the tool calls' bodies and
+  the raw agent traffic. They used to be files in each chat's folder: `chat.md`,
+  `tools/` and `acp.jsonl`. The first start of this version imports those once
+  and leaves the files in place, so an older version still finds them. Deleting
+  a chat deletes its history too.
 
 ### Fixed
 
