@@ -318,6 +318,19 @@ function tool_body(h::ChatHistory, id::AbstractString; part::AbstractString = "c
     return isempty(bodies) ? nothing : JSON.parse(only(bodies))
 end
 
+"""
+    subagent_launch(h::ChatHistory, agent_id) -> Union{String,Nothing}
+
+The id of the tool call that launched background subagent `agent_id`: the call
+whose kept response names it (`persist_tool_content!`), or `nothing`.
+"""
+function subagent_launch(h::ChatHistory, agent_id::AbstractString)
+    ids = @lock h.db.lock query(r -> String(r.id), h.db.db,
+        """SELECT id FROM tools WHERE chat = ? AND part = 'call'
+           AND json_extract(body, '\$.toolResponse.agentId') = ?""", (h.chat, agent_id))
+    return isempty(ids) ? nothing : only(ids)
+end
+
 # ── ACP frames ───────────────────────────────────────────────────────────────
 
 """

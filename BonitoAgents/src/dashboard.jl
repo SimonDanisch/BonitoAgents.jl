@@ -548,6 +548,10 @@ function stop_session!(state::ServerState, p::ProjectInfo)
         # leak_cycle leak). Unlike the restart path's `stop!(model.agent)`, a
         # closed chat never reuses THIS agent — a reopen builds a fresh one.
         stop!(model.agent; permanent = true)
+        # Its subagents and background commands ended with the agent: their
+        # cards say so and go to the history now, before a reopen reads it. A
+        # card that was never written left a revived subagent without one.
+        interrupt_background_tasks!(model; reason = "chat_closed")
         notify_chats!(state)   # drop from the active-chats sidebar
     end
     release_project!(state, p)
