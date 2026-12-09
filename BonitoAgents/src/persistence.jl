@@ -200,6 +200,24 @@ function load_tool_file(chat_dir::AbstractString, tool_id::AbstractString)::Unio
     return open(JSON.parse, path)
 end
 
+"""
+    subagent_launch(chat_dir, agent_id) -> Union{String,Nothing}
+
+The id of the tool call that launched background subagent `agent_id`: the call
+whose kept response names it (`persist_tool_content!`), or `nothing`.
+"""
+function subagent_launch(chat_dir::AbstractString, agent_id::AbstractString)
+    for file in readdir(tools_dir(chat_dir))
+        (endswith(file, ".json") && !endswith(file, ".run.json")) || continue
+        # Only the files that mention the id are parsed: a chat keeps thousands.
+        occursin(agent_id, read(joinpath(tools_dir(chat_dir), file), String)) || continue
+        id = chopsuffix(file, ".json")
+        resp = get(load_tool_file(chat_dir, id), "toolResponse", nothing)
+        resp isa AbstractDict && get(resp, "agentId", "") == agent_id && return String(id)
+    end
+    return nothing
+end
+
 # Load or create a session. `chat_dir` is where chat.md lives (resolved via
 # `chat_storage_dir`); `cwd` is the project's working dir (recorded on the
 # ChatSession for display + claude resume).

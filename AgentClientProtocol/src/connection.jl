@@ -236,7 +236,12 @@ open_turns(conn::Connection) = @lock conn.lock let
     turns
 end
 
-# Every turn the connection still has to end, replied prompts included.
+"""
+    all_turns(conn) -> Vector{Turn}
+
+Every turn the agent still has to end: the open ones and the prompts whose
+answer it holds (`isreplied`).
+"""
 all_turns(conn::Connection) = @lock conn.lock let
     turns = Turn[conn.active_prompts...]
     conn.agent_turn === nothing || push!(turns, conn.agent_turn)
