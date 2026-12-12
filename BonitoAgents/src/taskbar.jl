@@ -89,10 +89,13 @@ TaskBar() = TaskBar(Observable(Any[]), Observable(time()), Observable(""),
                     Ref(true), Ref{Union{Task,Nothing}}(nothing), ReentrantLock())
 
 Base.isopen(tb::TaskBar) = tb.open[]
-# Close the bar: stops its poll loop and drops every task (chat teardown).
+# Close the bar (chat teardown): stops its poll loop. The tasks stay for the
+# session's end, which ends them after its last updates (`interrupt_background_tasks!`)
+# and so writes them to the history. Dropped here, a subagent that was still
+# running when its chat closed never became history, and a SendMessage after the
+# reopen had no card to put back in the bar (2026-12-09).
 function Base.close(tb::TaskBar)
     tb.open[] = false
-    @lock tb.lock begin; tb.items[] = Any[]; end
     return nothing
 end
 

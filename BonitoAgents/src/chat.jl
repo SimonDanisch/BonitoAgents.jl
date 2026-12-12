@@ -1709,10 +1709,8 @@ the end of the runs before it, so the watch follows it from the transcript's end
 revive_subagent!(::Nothing, ::AbstractString) = nothing
 function revive_subagent!(chat::ChatModel, agent_id::AbstractString)
     s = shared(chat)
-    revived = lock(s.lock) do
-        i = findlast(t -> t isa TaskToolMsg && t.agent_id == agent_id, s.msgs_store)
-        i === nothing && return :unknown
-        t = s.msgs_store[i]::TaskToolMsg
+    t = subagent_card!(s, agent_id)
+    revived = t === nothing ? :unknown : lock(s.lock) do
         # A run that still works goes on: the SendMessage reached it while it
         # worked. One that ended can still be in the bar, waiting for the
         # agent's report on it: the new run takes its slot.
@@ -1738,6 +1736,31 @@ function revive_subagent!(chat::ChatModel, agent_id::AbstractString)
         @warn "a SendMessage ran a background agent again that the bar cannot follow" project_id = chat.project_id agent_id why = revived
     end
     return nothing
+end
+
+"""
+    subagent_card!(chat, agent_id) -> Union{TaskToolMsg,Nothing}
+
+The card of background subagent `agent_id`: the one in the chat that names it,
+else its launch rebuilt from the tool body the history kept, added to the chat.
+A card becomes history only when it leaves the bar, so a chat that ended while
+the subagent ran (a closed chat before 2026-12-09, a server that went down) has
+no card for it, and a SendMessage after the reopen found none to revive: the
+chat sat busy on the held answer until the subagent ended (2026-12-09).
+"""
+function subagent_card!(chat::ChatModel, agent_id::AbstractString)
+    s = shared(chat)
+    found = lock(s.lock) do
+        i = findlast(t -> t isa TaskToolMsg && t.agent_id == agent_id, s.msgs_store)
+        i === nothing ? nothing : s.msgs_store[i]::TaskToolMsg
+    end
+    found === nothing || return found
+    id = subagent_launch(s.chat_dir, agent_id)
+    id === nothing && return nothing
+    card = restored_tool_msg("think", "Task",
+        Message(id, "think", "Task", "", "completed", "", time(), time(), s), s.chat_dir)
+    card.message.title = card.description
+    return send!(s, card)
 end
 
 # ── Telling the agent what became of its background work ─────────────────────
@@ -5600,8 +5623,8 @@ function Base.close(model::ChatModel)
     # A re-bind reaps any previous consumer itself (`start_main_consumer!`), so
     # nothing leaks by leaving it alone.
     isopen(s.user_messages) && close(s.user_messages)
-    # Stop the TaskBar's own poll loop and drop its live tasks — otherwise the
-    # 1 Hz loop spins forever, pinning the model (and its tasks) past teardown.
+    # Stop the TaskBar's own poll loop, which otherwise spins forever, pinning the
+    # model past teardown. Its tasks are ended by the session's end, after this.
     close(s.taskbar)
     detach_process_tasks!(s)
     return nothing
@@ -5857,7 +5880,7 @@ function cancel_state(chat::ChatModel)
     c = client(s.agent)
     requested = c !== nothing && (@atomic c.conn.cancel_at) > 0
     return Dict{String,Any}("type" => "cancel.state", "seq" => s.turn_seq[],
-        "stopping" => requested && !isempty(AgentClientProtocol.open_turns(c)))
+        "stopping" => requested && !isempty(AgentClientProtocol.all_turns(c)))
 end
 
 # Block until the chat is not busy, or `timeout` passes; whether it is idle.
@@ -7006,6 +7029,10 @@ function note_bound!(state::ServerState, pid::AbstractString)
             # chats in two tabs closed each other every 1.6 s (11-15).
             empty && cand in shown && continue
             sm.busy_active[] && continue      # don't cut a chat off mid-turn
+            # Nor off its background work: its agent ends with the chat, and
+            # with it the subagents, commands and runs in its bar. It closed a
+            # chat with a refactor subagent half done (2026-12-09).
+            isempty(chat_taskbar(sm).items[]) || continue
             return cand
         end
         return ""                             # everyone's busy — let it ride once
@@ -9384,7 +9411,11 @@ function handle_command!(model::ChatModel, ::Any, cmd::CancelCommand)
     # Stop pauses the outbox even during lazy connection setup or while
     # offline. A stale turn-scoped click above is the only exception.
     drop_queued_sends!(model)
-    if c === nothing || isempty(AgentClientProtocol.open_turns(c))
+    # Every turn the agent still has to end, a prompt whose answer it holds
+    # included: a chat waiting on such an answer is busy with no turn open, and
+    # a Stop that looked only at open turns did nothing at all (2026-12-09).
+    turns = c === nothing ? AgentClientProtocol.Turn[] : AgentClientProtocol.all_turns(c)
+    if isempty(turns)
         publish_busy!(model)
         return nothing
     end
@@ -9410,7 +9441,7 @@ function handle_command!(model::ChatModel, ::Any, cmd::CancelCommand)
     escalate = first_at > 0 && (cmd.force || (now - first_at) ≥ 20.0)
     # The turns it reaches are recorded first:
     # a prompt sent in between must see them winding down (`await_cancel_settled!`).
-    lock(() -> (s.cancelled_turns[] = AgentClientProtocol.open_turns(c)), s.lock)
+    lock(() -> (s.cancelled_turns[] = turns), s.lock)
     if escalate
         @warn "deliberate re-cancel: agent not honoring — force-closing" project_id = model.project_id
         s.last_error[] = "The agent connection was force-stopped. Your next message reconnects."

@@ -636,6 +636,30 @@ end
         relay_close!(m)
     end
 
+    # A prompt whose answer the agent holds for a background subagent is no open
+    # turn, but the chat still waits on its answer: a Stop has to reach it, and
+    # claude-agent-acp answers a held prompt `cancelled` on `session/cancel`. A
+    # cancel that looked only at open turns sent nothing, and the Stop of a chat
+    # waiting on a held answer did nothing at all (2026-12-09).
+    @testset "a cancel reaches a prompt whose answer is held" begin
+        m = spawn_mock("setup_then_idle"); conn = m.conn
+        try
+            sid    = do_setup(conn)
+            client = ACP.Client(conn, sid, pwd())
+            held = ACP.PromptTurn(9993)
+            close(held.replied)
+            lock(() -> push!(conn.active_prompts, held), conn.lock)
+            @test isempty(ACP.open_turns(client))
+            @test ACP.all_turns(client) == [held]
+            @test ACP.cancel!(client) == [held]
+            @test (@atomic conn.cancel_at) > 0           # the cancel went out
+        finally
+            close(conn)
+        end
+        @test timedwait(() -> !peer_alive(m), 5.0) === :ok
+        relay_close!(m)
+    end
+
     # ── Turns the agent starts on its own ───────────────────────────────────
     @testset "the agent's own turns are opened and ended by the wire" begin
         m = spawn_mock("setup_then_idle"; agent_turns = true); conn = m.conn

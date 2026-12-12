@@ -99,6 +99,7 @@
         @test ACP.isreplied(turn)
         @test !ACP.isover(turn)
         @test isempty(ACP.open_turns(conn))
+        @test ACP.all_turns(conn) == [turn]      # a Stop still reaches it
         put!(go_on, nothing)
         @test ACP.wait_turn!(turn)["stopReason"] == "end_turn"
         seen = Any[]
