@@ -100,6 +100,17 @@ STRICT_LOAD::Bool       = false
 TOOL_SEQ::Int           = 1
 const CONFIG_OPTIONS = Ref{Vector{Any}}(Any[])
 const ACTIVE_PROMPTS = Ref(0)
+# A prompt the dispatcher is answering, and the tool call it waits on, if any.
+mutable struct Answering
+    tool::Union{Nothing,String}
+end
+# The prompts being answered right now. Claude Code takes a prompt that arrives
+# during a turn in only at the next step, after the running tool returns
+# (claude-agent-acp reports it inserted then), so an overlapping prompt or a
+# steer waits while one of these has a tool out. Without the wait, a queued
+# message started a second eval while the turn's first was still running.
+const ANSWERING = Set{Answering}()
+tool_out() = any(a -> a.tool !== nothing, ANSWERING)
 # The prompt whose answer a `hold` event keeps back, as claude-agent-acp holds the
 # answer while a background subagent the prompt started or revived runs. The next
 # prompt hands it off: `put!` asks the holder to answer, which then clears this.
@@ -564,6 +575,8 @@ function run_dispatcher_prompt(prompt_id; prompt_text = LAST_PROMPT[])
     # concurrent readers on the shared replay socket steal each other's events.
     host, port = rsplit(DISPATCHER_ADDR, ":"; limit=2)
     sock = Sockets.connect(host, parse(Int, port))
+    me = Answering(nothing)
+    push!(ANSWERING, me)
     try
     # Pull the user's prompt text out of the original message — the
     # dispatcher loop already parsed it, but we don't have it here. The
@@ -700,7 +713,9 @@ function run_dispatcher_prompt(prompt_id; prompt_text = LAST_PROMPT[])
             upd("tool_call_update", Dict{String,Any}(
                 "toolCallId" => tid, "status" => "completed", "_meta" => meta))
         elseif et == "worker_mcp_call"
+            me.tool = String(get(ev, "id", "real-mcp"))
             emit_real_mcp_call(ev)
+            me.tool = nothing
         elseif et == "bt_eval_open"
             # The dispatcher announces the eval BEFORE running it (mirrors real
             # claude: the tool opens, the args stream in on an update, and the
@@ -711,6 +726,7 @@ function run_dispatcher_prompt(prompt_id; prompt_text = LAST_PROMPT[])
             # `bt_eval_result` below arrives when the eval finishes and
             # carries `opened => true` so the open frames aren't repeated.
             tid = String(ev["tool_id"])
+            me.tool = tid
             code = String(get(ev, "code", ""))
             raw_input = Dict{String,Any}()
             isempty(code) || (raw_input["code"] = code)
@@ -786,6 +802,9 @@ function run_dispatcher_prompt(prompt_id; prompt_text = LAST_PROMPT[])
                     "toolCallId" => tid, "status" => "completed",
                     "content" => packed, "_meta" => meta))
             end
+            # After its result frame: a waiting prompt goes in only once the
+            # client has the result, as with the real adapter.
+            me.tool = nothing
         elseif et == "kimi_tool"
             # A tool call in KIMI's wire dialect rather than claude's. Captured
             # verbatim from kimi 0.29.2 (see AgentClientProtocol/test/fixtures/
@@ -1095,6 +1114,7 @@ function run_dispatcher_prompt(prompt_id; prompt_text = LAST_PROMPT[])
         end
     end
     finally
+        delete!(ANSWERING, me)
         close(sock)
     end
 end
@@ -1242,7 +1262,13 @@ function dispatch_loop()
                 if get(b, "type", "") == "text")
             resp(id, Dict("outcome" => "injected"))
             let prompt_text = LAST_PROMPT[]
-                Base.errormonitor(@async handle_prompt(nothing, SCENARIO; prompt_text))
+                Base.errormonitor(@async begin
+                    # Injected at the next step, like a queued prompt.
+                    while tool_out()
+                        sleep(0.02)
+                    end
+                    handle_prompt(nothing, SCENARIO; prompt_text)
+                end)
             end
         elseif method == "session/prompt" && id !== nothing
             overlapping = ACTIVE_PROMPTS[] > 0
@@ -1281,10 +1307,11 @@ function dispatch_loop()
                     # consuming the user message. Stop can discard it first.
                     receipt_delay = overlapping ? parse(Int, get(ENV, "BT_MOCK_ACP_RECEIPT_DELAY_MS", "0")) : 0
                     deadline = time() + receipt_delay / 1000
-                    while time() < deadline && !cancelled[]
+                    held = receipt_delay > 0 || tool_out()
+                    while (time() < deadline || tool_out()) && !cancelled[]
                         sleep(0.02)
                     end
-                    if receipt_delay > 0 && cancelled[]
+                    if held && cancelled[]
                         resp(prompt_id, Dict("stopReason" => "cancelled"))
                         return
                     end

@@ -96,7 +96,9 @@ function user_ended!(model::ChatModel)
     return nothing
 end
 
-send_mode(s) = s == "interrupt" ? :interrupt : s == "next" ? :next : :done
+# "interrupt" (cancel, then send) is gone: Stop does that. A tab loaded before
+# still sends it, and gets "done".
+send_mode(s) = s == "next" ? :next : :done
 
 # Continuations are idle work, unlike user/peer input or a completed job's
 # notification. They are disposable as soon as there is something else to do.
@@ -225,7 +227,6 @@ emit_queue!(model) = chat_emit(model, queue_event(model))
 # the stop.
 function enqueue_message!(model, msg; images, mode, origin = nothing)
     s = shared(model)
-    mode == :interrupt && handle_command!(s, nothing, CancelCommand())
     bubble = UserMsg(s, msg.text)
     bubble.auto = msg.auto
     entry = lock(s.lock) do

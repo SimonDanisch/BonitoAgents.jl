@@ -38,7 +38,10 @@ mkpath(SHOT_DIR)
 # right there in the Code section — so a result that never renders would still
 # pass. Result assertions therefore scope to `.bt-embed`; Output assertions
 # require the match OUTSIDE `.bt-embed`.
-jsel(id) = ".bt-tool-msg[data-msg-id*=\"$id\"]"
+# The card's id must match exactly: `ty-image` is a prefix of `ty-image-noshow`,
+# and a substring match checked that earlier, finished card instead, so the next
+# case was sent while `ty-image` was still running and found its env busy.
+jsel(id) = ".bt-tool-msg[data-msg-id=\"$id\"]"
 p_text(id, marker)      = "(() => { const e = document.querySelector('$(jsel(id))'); return !!(e && e.innerText && e.innerText.includes($(JSON.json(marker)))); })()"
 p_result(id, marker)    = "(() => { const e = document.querySelector('$(jsel(id)) .bt-embed'); return !!(e && e.innerText && e.innerText.includes($(JSON.json(marker)))); })()"
 p_result_el(id, css)    = "(() => { const e = document.querySelector('$(jsel(id)) .bt-embed'); return !!(e && e.querySelector($(JSON.json(css)))); })()"

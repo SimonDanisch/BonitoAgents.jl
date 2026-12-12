@@ -4,7 +4,7 @@
     s = SharedServer.server()
     s.agent_fn[] = function(prompt)
         occursin("slow", prompt) || return [TK.text("Received: " * prompt), TK.end_turn()]
-        hold_ms = occursin("stop", prompt) || occursin("interrupt", prompt) ? 30000 : 4000
+        hold_ms = occursin("stop", prompt) ? 30000 : 4000
         events = Any[TK.text("Working before boundary"), TK.delay(hold_ms),
             TK.bash("echo boundary", "boundary"), TK.delay(4000)]
         # Exercise virtualized history: waiting messages must not be stranded
@@ -25,7 +25,15 @@
     waitfor(label, js) = TK.wait_for(s, label, js; timeout=30)
     users = allq(".bt-user-msg") * ".map(e => e.textContent)"
     queue = allq(".bt-queue-item")
-    @test waitfor("default send mode", "$(q(".bt-send-mode-trigger"))?.textContent.includes('Queue when done')")
+    # A message typed during a turn reaches the agent between its steps by
+    # default. Interrupting is Stop's job: the menu has the two queues only.
+    @test waitfor("default send mode", "$(q(".bt-send-mode-trigger"))?.textContent.includes('Queue in between')")
+    @test TK.eval_js(s, "$(allq(".bt-send-mode-option")).map(e => e.dataset.sendMode).join()") == "next,done"
+    @test TK.eval_js(s, "$(q(".bt-send-mode-option[data-send-mode='next']")).getAttribute('aria-checked')") == "true"
+    # Both labels are about as long, so the button keeps its size.
+    @test TK.eval_js(s, "(() => { const n=$(allq(".bt-send-mode-name")).map(e => e.textContent.length); return Math.abs(n[0]-n[1]) <= 2; })()")
+    mode("done")
+    @test TK.eval_js(s, "$(q(".bt-send-mode-trigger")).textContent.includes('Queue when done')")
 
     # An empty desktop composer is one row, even after delivery feedback arrives.
     @test TK.eval_js(s, "$(q(".bt-input-area")).getBoundingClientRect().height <= 90")
@@ -57,7 +65,7 @@
             @test TK.eval_js(s, "$(allq(".bt-send-mode-option")).every(e => { const r=e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2)); })")
             TK.screenshot(s, joinpath(screenshot_dir, "queue_menu_$(width).png"))
             TK.eval_js(s, "$(q(".bt-send-mode-option[data-send-mode='next']")).click()")
-            @test TK.eval_js(s, "$(q(".bt-send-mode-trigger")).textContent.includes('Queue after message')")
+            @test TK.eval_js(s, "$(q(".bt-send-mode-trigger")).textContent.includes('Queue in between')")
             @test TK.eval_js(s, "(() => {const e=$(q(".bt-send-mode-trigger"));const r=document.createRange();r.selectNodeContents(e.querySelector('.bt-send-mode-label'));return new Set([...r.getClientRects()].map(x=>Math.round(x.top))).size===1 && getComputedStyle(e).whiteSpace==='nowrap';})()")
             @test TK.eval_js(s, "(() => {const e=$(q(".bt-send-mode-trigger"));return e.scrollWidth<=e.clientWidth+1 && e.scrollHeight<=e.clientHeight+1;})()")
             # Nor does a wider font (CI's ran it out of the button at 320 px).
@@ -98,18 +106,6 @@
     TK.eval_js(s, "$(q(".bt-new-msg-pill"))?.click()")
     TK.eval_js(s, "$(q("[data-queue-action='send']")).click()")
     @test waitfor("resend reaches agent", "$queue.length === 0 && $(q(".bt-messages")).textContent.includes('Received: keep me after stop')")
-
-    TK.send_message(s, "slow interrupt")
-    @test waitfor("interrupt turn streaming", "!!$(q(".bt-stream-text"))")
-    TK.send_message(s, "older queued instruction")
-    @test waitfor("old message queued", "$queue.length === 1")
-    mode("interrupt")
-    TK.send_message(s, "urgent correction")
-    @test waitfor("urgent message answered", "$(q(".bt-messages")).textContent.includes('Received: urgent correction')")
-    @test TK.eval_js(s, "$queue.length === 1 && $queue[0].dataset.status === 'paused' && !$users.includes('older queued instruction')")
-    TK.eval_js(s, "$(q(".bt-queue-summary")).click()")
-    TK.eval_js(s, "$(q("[data-queue-action='remove']")).click()")
-    @test waitfor("removed pending message", "$queue.length === 0")
 
     mode("done")
     TK.send_message(s, "slow steer")

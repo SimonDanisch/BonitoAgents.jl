@@ -224,7 +224,14 @@ function Bonito.jsrender(session::Bonito.Session, bar::TaskBar)
         [TaskbarSlot(bar, t) for t in tasks]
     end
     list = KeyedList(slots; key = s -> string(msg_id(s.task), "#", hash(taskbar_dyn_key(s.task))))
-    container = DOM.div(list; class = "bt-taskbar bt-taskbar-slots")
+    # On a narrow screen the bar can cover most of the chat: this capsule hides
+    # every row and shows only how many there are. Phones only (styles.jl); the
+    # state is a class on the persistent `.bt-taskbar` (`setupLiveTicker`).
+    ntasks = map(length, session, bar.items)
+    toggle = DOM.button(map(n -> n == 1 ? "1 task" : "$n tasks", session, ntasks);
+                        type = "button", class = "bt-taskbar-toggle", dataCount = map(string, session, ntasks),
+                        title = "Hide or show the running tasks", var"aria-expanded" = "true")
+    container = DOM.div(toggle, list; class = "bt-taskbar bt-taskbar-slots")
     # ONE ticker for ALL slots: just the elapsed labels, read off `data-started`
     # (too fast for a Julia re-render). Staleness + all other content are
     # Julia-driven via the key. Self-cleans when the bar leaves the document.
