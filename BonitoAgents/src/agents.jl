@@ -172,16 +172,18 @@ function start!(a::WorkerAgent; on_frame::Union{Function,Nothing} = nothing, rep
     # No number of restarts could fix that; only closing and reopening the chat.
     #
     # The instructions are composed ONCE per bring-up: they ask the worker for
-    # the packages' rule files (rules.jl), and both the MCP briefing and
-    # Claude's system prompt carry them.
+    # the rule files (rules.jl). Claude gets them as its system prompt, every
+    # other agent in the MCP briefing; never both (`instructions_as_system_prompt`).
     p = get(a.state.projects[], project_id, nothing)
-    packages = p === nothing ? RuleFile[] : package_rule_files(a.state, p)
-    instructions = agents_prompt_appendix(a.state, project_id; packages)
-    mcp_list = mcp_list_payload(refresh_injected_env(a.mcp, a.state, project_id, instructions))
+    files = p === nothing ? WorkerRules() : worker_rules(a.state, p)
+    p === nothing || import_home_rules!(a.state, p, files)
+    instructions = agents_prompt_appendix(a.state, project_id; files)
+    mcp_list = mcp_list_payload(refresh_injected_env(a.mcp, a.state, project_id, instructions;
+                                                     system_prompt = instructions_as_system_prompt(a.provider)))
 
     pname = provider_name(a)
-    # Claude's: the instructions as a system-prompt append, and its session
-    # options (`session_meta`).
+    # Claude's: the instructions as its system prompt, and its session options
+    # (`session_meta`).
     prompt_meta = session_meta(a.provider, instructions)
 
     # The worker spawns the agent when the channel opens and answers once it

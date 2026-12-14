@@ -40,6 +40,9 @@
         "$folder.value === 'FOLDER RULE: run the tests before pushing.' && " *
         "$preview.includes('FOLDER RULE: run the tests before pushing.') && $preview.includes('MANTLE RULE')";
         timeout = 30) == true
+    # Closed, so no later item on the shared server finds it open.
+    TK.eval_js(s, "$dialog.closest('.bw-modal-card').querySelector('.bw-modal-close').click()")
+    @test TK.wait_for(s, "the dialog closed at the end", "!$dialog || $dialog.offsetParent === null"; timeout = 30) == true
 end
 
 # bt_rules: the user states a rule, the agent proposes it, and the user accepts
@@ -75,10 +78,13 @@ end
     TK.eval_js(s, "(() => { const m = $pane.querySelector('.bt-header-menu'); " *
         "if (!m.classList.contains('bw-menu-open')) m.querySelector('.bw-menu-trigger').click(); " *
         "m.querySelector('.bt-header-rules').click(); return true; })()")
-    open_dialog = "[...document.querySelectorAll('.bt-rules-dialog')].find(d => d.offsetParent !== null)"
+    # This chat's dialog: one a test before left open in its own chat pane
+    # still counts as visible.
+    open_dialog = "[...$pane.querySelectorAll('.bt-rules-dialog')].find(d => d.offsetParent !== null)"
     mine = "$open_dialog?.querySelector('.bt-rules-user')"
     @test TK.wait_for(s, "the rule in the user's rules",
-        "($mine?.value || '').includes('Never push without asking.')"; timeout = 30) == true
+        "($mine?.value || '').includes('Never push without asking.')"; timeout = 30,
+        describe = "$mine === null || $mine === undefined ? 'no user rules editor' : $mine.value.slice(-300)") == true
     TK.eval_js(s, "$open_dialog.closest('.bw-modal-card').querySelector('.bw-modal-close').click()")
 
     # After a reload the card shows the decision, not the buttons again.

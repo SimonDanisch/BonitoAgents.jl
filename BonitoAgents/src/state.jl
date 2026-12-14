@@ -989,84 +989,11 @@ function harness_spec_from_settings(d::Union{AbstractDict,Nothing})
     return spec
 end
 
-# Built-in house rules delivered through MCP to every provider, and appended to
-# Claude's system prompt, ahead of the rules users write (rules.jl). Product
-# guidance for footguns we keep seeing across agents — keep it short, it rides
-# on every session. (The settings only show and edit the users' rules; these are
-# composed in at session bring-up via `agents_prompt_appendix`.)
-const BUILTIN_AGENT_RULES = BonitoMCP.AGENT_WORKFLOW * "\n\n" * """
-## Long-running work: use the tool, never shell backgrounding
-Every kind of long work has a tool that this app TRACKS — it shows in the task \
-bar while it runs, and you are notified automatically when it finishes:
-
-  * an external command — `bt_process(action="start", id="build-1", \
-    argv=["make"], label="Build")`. The worker owns it and its taskbar \
-    controls; this works across providers. Use `bt_process` wait/status/output \
-    and interrupt/terminate/kill for that job, never raw PID guessing.
-  * a whole sub-task — the agent's native delegation tool when available and \
-    authorized; with Claude, `Task`/`Agent` with `run_in_background: true`
-  * Julia — `bt_julia_eval` with `background: true`. It returns a run id \
-    (`r4`) at once; the run shows in the task bar, and you are told when it \
-    finishes. Start one per worker/env to run several at once (e.g. a test \
-    suite on each machine). Never background Julia through Bash.
-
-Backgrounding by shell syntax instead — `&`, `nohup`, `disown`, `setsid`, \
-`screen -dm`, `tmux new -d` — produces an ORPHAN: no completion signal, nothing \
-in the task bar, and no notification. You are then left polling for it, which \
-is the failure the next paragraph is about. Don't do it; there is a tool for \
-every case above.
-
-Never start a long command detached and then poll for it from a second watcher \
-task (`until ! kill -0 <pid>; do sleep ...; done`, tail loops, and the like) — \
-such monitors routinely never terminate (PID reuse keeps `kill -0` succeeding) \
-and pile up as zombie background tasks. Run the long command itself as ONE \
-managed job (`bt_process`) with any post-processing (grep/summary) \
-appended after it in the same command.
-
-## Waiting for it: use a bounded wait, never a sleeper
-Use `bt_process(action="wait", id="build-1", seconds=600)` for a managed \
-command, or `bt_julia_wait` for Julia runs. A launch STARTS work; it does not \
-wait for completion. A background launch \
-returns immediately, so if you have nothing else to do the turn simply ends and \
-you are called again seconds later. Turns fire far faster than wall-clock, so \
-"start a `sleep` and check next turn" spawns one orphaned sleeper per cycle — \
-observed live: 130 of them, each firing its own notification on expiry.
-
-When you need to be idle until something finishes, call `bt_wait`. It BLOCKS \
-this turn (a tool call is the only thing that can), leaves no background task \
-and fires no notification:
-
-  * `bt_wait(seconds: 300, reason: "blender render")` — just wait.
-  * `bt_wait(seconds: 600, until: "test -f out/done.flag")` — wait, but return \
-    the moment the condition holds.
-
-`seconds` is required and capped at an hour; hitting the bound is a normal \
-result, so for longer work just call it again. Waiting in ONE long call is \
-cheaper than many short turns, so do not shrink it to poll faster.
-An incoming message delivered to the active turn ends `bt_wait` early. Read \
-that message before continuing; the work you were waiting for keeps running.
-
-For Julia runs, `bt_julia_wait(runs: ["r4", "r5"], seconds: 600)` is the wait: \
-one call for several runs (on any worker), returning each finished run's result.
-
-## Julia
-When running Julia code, always use the `bt_julia_eval` tool and never use \
-`julia -e ...` or scripts via Bash: it keeps a persistent session (loaded \
-packages, variables, and compiled methods carry over; Revise picks up source \
-edits), while every Bash `julia` call spawns a fresh process and pays full \
-startup + compile cost. Use `env_path` = the current project directory (the \
-pwd). There is no exception to this rule.
-There's nothing you cannot do with bt_julia_eval. If you need a fresh process just restart it.
-A few julia rules:
-* there is precompilation and runtime compilation (JIT). Precompilation only compiles a few function which get called as part of a precompile workload. Anything else will get compiled EVERY time you restart julia.
-* Pkg.precompile() can compile A LOT more than just the packages you're using. `using SomePkg` will only precompile and load that package, so its ALWAYS preferable to calling blanko precompile. `Pkg.precompile()` is really just for the case where you want to precompile ALL packages in your environment, which is usually not what you want.
-* Revise will automatically pick up edits to source files in your environment, so you can edit a file and then call the function again without restarting julia. This is the preferred workflow for development.
-* Since Revise v3.17, even struct changes should be supported - if something doesn't seem to change investigate.
-    There are three error sources: new function doesnt parse, there was an error, or somehow the the file wasnt saved. You can also call `Revise.revise()`, to surface any error.
-    What won't work is calling `Pkg.precompile()` - julia always compiles at runtime, and if something doesn't compile, then your only option is to restart Julia - and then everything should get picked up on the next using.
-    Julia's file based cache invalidation is perfect, never in my 14 years of Julia was there a case, where a file change wasn't picked up, so dont even debug in that direction.
-* never ever use `try; xxx; catch; end;` its absolutely horrible to blanket catch errors and not report them. Even `@debug err` is bad, since its not printing by default.
-"""
+# Built-in house rules: what every agent of every provider starts with, ahead of
+# the rules users write (rules.jl). Claude gets them as its system prompt, the
+# others through the MCP handshake. Kept to what an agent needs on every turn;
+# the rest is the manual behind `bt_help(topic)` (BonitoMCP/src/workflow.jl).
+const BUILTIN_AGENT_RULES = BonitoMCP.AGENT_CORE
 
 # What a dev-mode chat's agent is told about its own situation. Kept short and
 # concrete: the tools carry their own documentation, so this only has to

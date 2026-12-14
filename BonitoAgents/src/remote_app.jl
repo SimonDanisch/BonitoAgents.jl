@@ -808,10 +808,14 @@ const INJECTED_MCP_NAME = "btworker"
 # packages' rule files, it is told the rest.
 mcp_env(state::ServerState, project_id::AbstractString) =
     mcp_env(state, project_id, agents_prompt_appendix(state, project_id))
-function mcp_env(state::ServerState, project_id::AbstractString, instructions::AbstractString)
+function mcp_env(state::ServerState, project_id::AbstractString, instructions::AbstractString;
+                 system_prompt::Bool = false)
     env = Dict{String,String}("BONITOAGENTS_PROJECT_ID" => String(project_id),
         "BONITOAGENTS_INSTRUCTIONS" => String(instructions),
         "BONITOAGENTS_PROCESS_EPOCH" => managed_process_epoch(state,project_id))
+    # The agent has them as its system prompt: the handshake leaves them out
+    # (`BonitoMCP.mcp_instructions`); `bt_help(topic="chat")` still returns them.
+    system_prompt && (env["BONITOAGENTS_SYSTEM_PROMPT"] = "1")
     # The ONE thing that turns on the `bt_dev_*` server-introspection tools in
     # that chat's MCP process. Keyed on the project's persisted `dev_mode` flag,
     # so a normal chat can never see them — not even one whose cwd happens to be
@@ -822,7 +826,7 @@ function mcp_env(state::ServerState, project_id::AbstractString, instructions::A
 end
 
 """
-    refresh_injected_env(mcp, state, project_id, instructions) -> Vector{MCPServer}
+    refresh_injected_env(mcp, state, project_id, instructions; system_prompt = false) -> Vector{MCPServer}
 
 `mcp` with OUR injected server's environment re-derived from live state, ready
 to spawn. Everything else about it (command, args) and every other entry is left
@@ -839,9 +843,10 @@ with `mcp_env(state, "")` would blank the project id the MCP needs to
 speak for its chat.
 """
 function refresh_injected_env(mcp::AbstractVector{ACP.MCPServer}, state::ServerState,
-                              project_id::AbstractString, instructions::AbstractString)
+                              project_id::AbstractString, instructions::AbstractString;
+                              system_prompt::Bool = false)
     (isempty(mcp) || isempty(project_id)) && return mcp
-    env = mcp_env(state, project_id, instructions)
+    env = mcp_env(state, project_id, instructions; system_prompt)
     return ACP.MCPServer[s.name == INJECTED_MCP_NAME ?
                          ACP.MCPServer(s.name, s.command; args = s.args, env = env) : s
                          for s in mcp]

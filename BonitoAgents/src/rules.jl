@@ -26,6 +26,11 @@ function rule_doc(db::ServerDB, scope::AbstractString, target::AbstractString = 
     return isempty(texts) ? "" : only(texts)
 end
 
+"Whether the rules of one scope were ever stored, even as an empty text."
+has_rule_doc(db::ServerDB, scope::AbstractString, target::AbstractString = "") =
+    !isempty(@lock db.lock query(r -> 1, db.db,
+        "SELECT 1 FROM rule_docs WHERE scope = ? AND target = ?", (scope, target)))
+
 """
     store_rule_doc!(db, scope, target, text; by)
 
@@ -57,8 +62,10 @@ end
 """
     RuleFile
 
-The rule file of one package the project develops in `dev/`, as its worker read
-it: `dev/<package>/AGENTS.md` or `CLAUDE.md`, cut at the worker's limit.
+A rule file as its worker read it, cut at the worker's limit: a package's in
+`dev/<package>/` (`package` names it), the project folder's own, or Claude
+Code's global `~/.claude/CLAUDE.md` (`package` is "" for both). `file` is the
+file's name, `AGENTS.md` or `CLAUDE.md`.
 """
 struct RuleFile
     package::String
@@ -67,16 +74,38 @@ struct RuleFile
     truncated::Bool
 end
 
-"""
-    package_rule_files(state, p) -> Vector{RuleFile}
+RuleFile(d::AbstractDict; package::AbstractString = get(d, "package", "")) =
+    RuleFile(package, d["file"], d["text"], d["truncated"] === true)
 
-Ask chat `p`'s worker for the rule files of the packages in `p`'s `dev/`. A
-worker that is offline, or too old to answer, has none to give: the session
-starts without them, and an error is logged.
 """
-function package_rule_files(state::ServerState, p::ProjectInfo; timeout::Real = 5.0)
+    WorkerRules
+
+The rule files a chat's worker has for it, asked when its session starts:
+`packages`, those of the packages its project develops in `dev/`; `folder`,
+the project's own `AGENTS.md` or `CLAUDE.md`; `home`, Claude Code's global
+`~/.claude/CLAUDE.md` on that worker. `nothing` where there is none.
+"""
+struct WorkerRules
+    packages::Vector{RuleFile}
+    folder::Union{RuleFile,Nothing}
+    home::Union{RuleFile,Nothing}
+end
+WorkerRules() = WorkerRules(RuleFile[], nothing, nothing)
+
+rule_file(::Nothing) = nothing
+rule_file(d::AbstractDict) = RuleFile(d)
+
+"""
+    worker_rules(state, p) -> WorkerRules
+
+Ask chat `p`'s worker for its rule files (`WorkerRules`). A worker that is
+offline, or too old to answer, has none to give: the session starts without
+them, and an error is logged. A worker from before the folder's own file and
+the home file answers with the packages' only.
+"""
+function worker_rules(state::ServerState, p::ProjectInfo; timeout::Real = 5.0)
     w = get(state.workers[], p.worker_id, nothing)
-    (w === nothing || !reachable(state, p.worker_id) || !can(w, "rule_files")) && return RuleFile[]
+    (w === nothing || !reachable(state, p.worker_id) || !can(w, "rule_files")) && return WorkerRules()
     rid, ch = register_rpc!(state)
     resp = try
         send_command(state, p.worker_id, Dict{String,Any}("type" => "rule_files",
@@ -84,37 +113,67 @@ function package_rule_files(state::ServerState, p::ProjectInfo; timeout::Real = 
         take_pending!(state, ch, rid, timeout, "rule_files on '$(w.name)'"; worker_id = p.worker_id)
     catch e
         e isa ErrorException || rethrow()
-        @warn "the packages' rule files could not be read; the session starts without them" project = p.id exception = e
-        return RuleFile[]
+        @warn "the rule files could not be read; the session starts without them" project = p.id exception = e
+        return WorkerRules()
     finally
         unregister_rpc!(state, rid)
     end
     if haskey(resp, "error")
-        @warn "the worker could not read the packages' rule files" project = p.id error = resp["error"]
-        return RuleFile[]
+        @warn "the worker could not read the rule files" project = p.id error = resp["error"]
+        return WorkerRules()
     end
-    return [RuleFile(f["package"], f["file"], f["text"], f["truncated"] === true) for f in resp["files"]]
+    return WorkerRules([RuleFile(f) for f in resp["files"]],
+                       rule_file(get(resp, "folder", nothing)), rule_file(get(resp, "home", nothing)))
+end
+
+"""
+    import_home_rules!(state, p, rules)
+
+A user's rules from before BonitoAgents had them: Claude Code's global
+`~/.claude/CLAUDE.md`, from the worker of their first chat that starts with
+nothing of theirs stored, taken once into the user's rules (which the Rules
+dialog edits). Their Claude sessions load nothing from `~/.claude` any more
+(`session_meta`). A user who has rules, empty ones included, keeps them.
+"""
+function import_home_rules!(state::ServerState, p::ProjectInfo, rules::WorkerRules)
+    home = rules.home
+    (home === nothing || isempty(strip(home.text))) && return nothing
+    owner = chat_owner(state, p)
+    has_rule_doc(state.db, "user", owner) && return nothing
+    w = get(state.workers[], p.worker_id, nothing)
+    from = "~/.claude/CLAUDE.md on " * (w === nothing ? p.worker_id : w.name)
+    store_rule_doc!(state.db, "user", owner, home.text; by = from)
+    @info "took Claude Code's global instructions as the user's rules" user = owner from bytes = length(home.text)
+    return nothing
 end
 
 # One heading and its text, or nothing for an empty text.
 rules_section(heading::AbstractString, text::AbstractString) =
     isempty(strip(text)) ? nothing : "# " * heading * "\n\n" * strip(text)
 
-"""
-    rules_sections(state, p; packages) -> Vector{String}
+# A rule file under its heading, saying where the rest is when it was cut.
+rules_section(heading::AbstractString, f::RuleFile, path::AbstractString) =
+    rules_section(heading, f.text * (f.truncated ? "\n\n[cut here; the whole file is $(path)]" : ""))
 
-The rules chat `p`'s agent gets besides the built-in and the server's: its
-user's, its folder's and its packages', each under a heading.
 """
-function rules_sections(state::ServerState, p::ProjectInfo; packages::AbstractVector{RuleFile} = RuleFile[])
+    rules_sections(state, p; files = WorkerRules()) -> Vector{String}
+
+The rules chat `p`'s agent gets besides the built-in and the server's, each
+under a heading: its user's, its folder's, the project's own rule file when its
+agent does not read that itself (`reads_project_rule_file`), and its packages'.
+"""
+function rules_sections(state::ServerState, p::ProjectInfo; files::WorkerRules = WorkerRules())
     owner = chat_owner(state, p)
     sections = Any[
         rules_section("Rules from the user", rule_doc(state.db, "user", owner)),
         rules_section("Rules for the $(p.name) folder", rule_doc(state.db, "folder", p.name)),
     ]
-    for f in packages
-        push!(sections, rules_section("Rules of $(f.package) (dev/$(f.package)/$(f.file))",
-            f.text * (f.truncated ? "\n\n[cut here; the whole file is dev/$(f.package)/$(f.file)]" : "")))
+    f = files.folder
+    (f === nothing || reads_project_rule_file(project_provider(p))) ||
+        push!(sections, rules_section("Rules of this project ($(f.file))", f, f.file))
+    for f in files.packages
+        path = "dev/$(f.package)/$(f.file)"
+        push!(sections, rules_section("Rules of $(f.package) ($(path))", f, path))
     end
     return String[s for s in sections if s !== nothing]
 end
@@ -127,25 +186,32 @@ function agents_prompt_appendix(s::ServerState)
     return isempty(server) ? BUILTIN_AGENT_RULES : BUILTIN_AGENT_RULES * "\n\n" * server
 end
 
-"""
-    agents_prompt_appendix(state, project_id; packages = RuleFile[]) -> String
+# Where the chat works. Claude Code's own prompt said it, and ours replaces it.
+function where_section(s::ServerState, p::ProjectInfo)
+    w = get(s.workers[], p.worker_id, nothing)
+    return "# This chat\n\nProject folder: `$(p.worker_path)` on the worker " *
+           (w === nothing ? p.worker_id : w.name) * "."
+end
 
-The instructions ONE chat's agent gets, as its system prompt (Claude) and its
-MCP briefing (everyone): the built-in rules and the server's, then its user's,
-its folder's and its packages' (`packages`, read from the worker at session
-start), the chats it may search, an app's briefing for an app's chat, and for a
-`dev_mode` chat what the `bt_dev_*` tools are for. Delivered as system prompt
-rather than as an opening message, so a chat costs nothing until the user
-actually asks something.
+"""
+    agents_prompt_appendix(state, project_id; files = WorkerRules()) -> String
+
+The instructions ONE chat's agent gets, as its system prompt (Claude) or its MCP
+briefing (every other agent): the built-in rules and the server's, where the
+chat works, then its rules (`rules_sections`, with the rule `files` read from
+the worker at session start), the chats it may search, an app's briefing for an
+app's chat, and for a `dev_mode` chat what the `bt_dev_*` tools are for.
+Delivered as system prompt rather than as an opening message, so a chat costs
+nothing until the user actually asks something.
 """
 function agents_prompt_appendix(s::ServerState, project_id::AbstractString;
-                                packages::AbstractVector{RuleFile} = RuleFile[])
+                                files::WorkerRules = WorkerRules())
     base = agents_prompt_appendix(s)
     isempty(project_id) && return base
     p = get(s.projects[], String(project_id), nothing)
     p === nothing && return base
-    parts = String[base]
-    append!(parts, rules_sections(s, p; packages))
+    parts = String[base, where_section(s, p)]
+    append!(parts, rules_sections(s, p; files))
     # An app's chat: what the app tells its agent (apps.jl).
     push!(parts, app_prompt_appendix(s, p))
     # The chats it may search, so it knows they exist (history_search.jl).
@@ -254,7 +320,7 @@ function rules_prompt(session::Bonito.Session, state::ServerState)
         safe_set!(preview, "Asking the worker for the rule files in dev/ …")
         is_open[] = true
         Base.errormonitor(@async safe_set!(preview,
-            agents_prompt_appendix(state, pid; packages = package_rule_files(state, p))))
+            agents_prompt_appendix(state, pid; files = worker_rules(state, p))))
     end
     modal = Modal(is_open; title = "Rules") do
         p = get(state.projects[], ask[], nothing)
@@ -345,7 +411,7 @@ function dev_op(state::ServerState, ::Val{:rules}, args::AbstractDict, caller::S
             "server" => rule_doc(state.db, "server"),
             "user" => rule_doc(state.db, "user", chat_owner(state, p)),
             "folder" => Dict{String,Any}("name" => p.name, "rules" => rule_doc(state.db, "folder", p.name)),
-            "packages" => ["dev/$(f.package)/$(f.file)" for f in package_rule_files(state, p)])
+            "packages" => ["dev/$(f.package)/$(f.file)" for f in worker_rules(state, p).packages])
     elseif action == "propose"
         scope = String(get(args, "scope", "user"))
         text = strip(String(get(args, "rule", "")))
