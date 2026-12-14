@@ -690,14 +690,16 @@ mutable struct ServerState
     # binding past the cap closes the oldest idle session (reaps its agent; lazy
     # ACP re-binds it from disk history on the next turn). Bounds agent processes.
     bound_lru          :: Vector{String}
-    # Server-wide default session config (model/mode/effort) set from the home
-    # "Defaults" control; overlaid UNDER each project's `desired_config` (per-chat
+    # Server-wide default session config (model/mode/effort) per agent, set from
+    # the home "Session defaults" control: provider name → option id → value.
+    # Per agent, because the values are the agent's own: a Claude model means
+    # nothing to Codex. Overlaid UNDER each project's `desired_config` (per-chat
     # picks win). Persisted to settings.json. Observable so open home views react.
-    default_session_config :: Observable{Dict{String,String}}
-    # The last non-empty `ConfigOption`s any of this server's sessions reported,
-    # so the home Defaults selects have real (agent-reported) choice lists even
-    # before a chat is open. Empty until the first session reports.
-    last_config_options :: Observable{Vector{Any}}
+    default_session_config :: Observable{Dict{String,Dict{String,String}}}
+    # The last non-empty `ConfigOption`s each agent's sessions reported (provider
+    # name → options), so the home defaults have real choice lists even before
+    # a chat is open. Empty until the first session reports.
+    last_config_options :: Observable{Dict{String,Vector{Any}}}
 
     # Behind the proxy: the credentials workers connect with (name =>
     # WorkerCredential) and the accounts people log in with (name => Account),
@@ -823,8 +825,8 @@ function ServerState(; state_dir::String,
         Dict{String,@NamedTuple{size::Int, mtime::Float64}}(),  # show_mirror_stamps
         Dict{String,ChatIconState}(),             # chat_icons
         String[],                                 # bound_lru
-        Observable(Dict{String,String}()),        # default_session_config (load_settings! below)
-        Observable(Any[]),                        # last_config_options
+        Observable(Dict{String,Dict{String,String}}()),  # default_session_config (load_settings! below)
+        Observable(Dict{String,Vector{Any}}()),           # last_config_options
         Observable(Dict{String,WorkerCredential}()),  # worker_credentials
         Observable(Dict{String,Account}()),       # accounts
         Observable(Dict{String,Invite}()),        # invites
@@ -936,7 +938,7 @@ settings_file(s::ServerState)   = joinpath(s.state_dir, "settings.json")
 # the lock, atomic write — same shape as `save_projects!`.
 function save_settings!(s::ServerState)
     data = @lock s.lock let
-        d = Dict{String,Any}("default_session_config" => copy(s.default_session_config[]))
+        d = Dict{String,Any}("default_session_config" => deepcopy(s.default_session_config[]))
         spec = s.harness_spec[]
         spec === nothing || (d["harnesses"] = spec)
         d
@@ -953,14 +955,29 @@ function load_settings!(s::ServerState; manage_harnesses::Bool = false)
     manage_harnesses && (s.harness_spec[] = harness_spec_from_settings(d isa AbstractDict ? d : nothing))
     d isa AbstractDict || return nothing
     dc = get(d, "default_session_config", nothing)
-    if dc isa AbstractDict
-        cfg = Dict{String,String}()
-        for (k, v) in dc
-            v isa AbstractString && !isempty(v) && (cfg[String(k)] = String(v))
-        end
-        s.default_session_config[] = cfg
-    end
+    dc isa AbstractDict && (s.default_session_config[] = session_defaults(dc))
     return nothing
+end
+
+"""
+    session_defaults(d) -> Dict{String,Dict{String,String}}
+
+The per-agent session defaults of settings.json: provider name → option id →
+value. Defaults from before they were per agent were one set, picked from
+Claude's choices, so they are Claude's.
+"""
+function session_defaults(d::AbstractDict)
+    out = Dict{String,Dict{String,String}}()
+    for (k, v) in d
+        if v isa AbstractDict
+            cfg = Dict{String,String}(String(id) => String(x) for (id, x) in v
+                                      if x isa AbstractString && !isempty(x))
+            isempty(cfg) || (out[String(k)] = cfg)
+        elseif v isa AbstractString && !isempty(v)
+            get!(Dict{String,String}, out, provider_name(ClaudeCodeAgent()))[String(k)] = String(v)
+        end
+    end
+    return out
 end
 
 """

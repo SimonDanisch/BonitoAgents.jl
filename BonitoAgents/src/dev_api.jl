@@ -474,7 +474,7 @@ end
 function dev_section(state::ServerState, ::Val{:settings}, ::String)
     return Dict{String,Any}(
         "default_session_config" => jsonable(state.default_session_config[]),
-        "config_options_known"   => length(state.last_config_options[]),
+        "config_options_known"   => Dict(k => length(v) for (k, v) in state.last_config_options[]),
         "heartbeat_interval"     => state.heartbeat_interval,
         "heartbeat_deadline"     => state.heartbeat_deadline,
         "server_rules_chars"     => length(rule_doc(state.db, "server")),

@@ -4552,13 +4552,20 @@ function process!(chat::ChatModel, m::AgentClientProtocol.Thought)
     return nothing
 end
 
-# Remember the last non-empty `ConfigOption` set any session reported, so the home
-# "Defaults" selects have real (agent-reported) choice lists before a chat is
-# open. Server-wide cache (one observable per server); the model's `state` here is
-# the parent, so all bridged home views update.
+# Remember the last non-empty `ConfigOption` set each agent's sessions reported, so
+# the home "Session defaults" have its real choice lists before a chat is open.
+# Server-wide cache (one observable per server); the model's `state` here is the
+# parent, so all bridged home views update.
 function cache_config_options!(model::ChatModel, opts)
     cfgs = Any[x for x in opts if x isa AgentClientProtocol.ConfigOption]
-    isempty(cfgs) || (model.state.last_config_options[] = cfgs)
+    isempty(cfgs) && return nothing
+    st = model.state
+    name = provider_name(shared(model).agent.provider)
+    @lock st.lock let
+        d = copy(st.last_config_options[])
+        d[name] = cfgs
+        st.last_config_options[] = d
+    end
     return nothing
 end
 
@@ -4686,16 +4693,39 @@ project_of(model::ChatModel) =
     isempty(model.project_id) ? nothing :
         get(model.state.projects[], model.project_id, nothing)
 
-# The config to assert at bring-up: global defaults overlaid with this thread's
-# persisted picks. Model carries NO global default — a fresh session keeps the
-# agent's own default model (which claude preserves across resume anyway); it's
-# only asserted here once the user has explicitly chosen one.
+# The config to assert at bring-up: for each option id, the candidate values in
+# order, this chat's own pick, then this agent's default from the home "Session
+# defaults", then the built-in mode and effort. The first one the agent may get
+# is applied. Model has no built-in value: a chat nobody chose one for keeps the
+# agent's own default.
+#
+# `listed`: the value goes only where the agent lists it verbatim. A chat's pick
+# may be another agent's (a chat keeps them across a switch, so a permission
+# mode carries over where the new agent has it too), and the built-in values are
+# nobody's: Codex has no "xhigh". An agent's own default goes as it is, because
+# it is keyed by that agent: it resolves a preference itself (`opus[1m]` to a
+# model it lists) or refuses it, said in the chat. Only sending what was listed
+# verbatim skipped the dashboard's `opus[1m]` once the adapter stopped listing
+# `[1m]` forms, and every chat without a model pick ran on fable from
+# ~/.claude/settings.json instead (2026-12-14).
+const ConfigValue = @NamedTuple{value::String, listed::Bool}
+
 function effective_session_config(model::ChatModel)
-    cfg = Dict{String,String}("mode" => DEFAULT_PERMISSION_MODE,
-                              "effort" => DEFAULT_EFFORT)
-    merge!(cfg, model.state.default_session_config[])   # user's home "Defaults" (may add model)
+    cfg = Dict{String,Vector{ConfigValue}}()
+    add!(id, value, listed) = push!(get!(Vector{ConfigValue}, cfg, id), (value = value, listed = listed))
     p = project_of(model)
-    p === nothing || merge!(cfg, p.desired_config)       # per-chat picks win
+    if p !== nothing
+        for (id, v) in p.desired_config
+            add!(id, v, true)
+        end
+    end
+    defaults = get(model.state.default_session_config[], provider_name(shared(model).agent.provider),
+                   Dict{String,String}())
+    for (id, v) in defaults
+        add!(id, v, false)
+    end
+    add!("mode", DEFAULT_PERMISSION_MODE, true)
+    add!("effort", DEFAULT_EFFORT, true)
     return cfg
 end
 
@@ -4708,16 +4738,27 @@ function apply_session_config!(model::ChatModel; wait::Bool = false, submission 
     apply = function ()
         @lock s.config_lock let
             client(s.agent) === cli || return
-            for (id, val) in effective_session_config(s)
+            refused = String[]
+            for (id, candidates) in effective_session_config(s)
                 current = findfirst(o -> o isa AgentClientProtocol.ConfigOption && o.id == id,
                                     s.session_meta[])
                 current === nothing && continue
                 option = s.session_meta[][current]
-                # Model and permission ids belong to the provider that advertised
-                # them. A saved Claude choice must not be asserted on Codex.
-                any(c -> c.value == val, option.choices) || continue
+                i = findfirst(c -> !c.listed || any(ch -> ch.value == c.value, option.choices), candidates)
+                i === nothing && continue
+                val = candidates[i].value
                 option.current_value == val && continue
-                result = AgentClientProtocol.set_config_option!(cli, id, val)
+                result = try
+                    AgentClientProtocol.set_config_option!(cli, id, val)
+                catch e
+                    # The agent refused the value (an RPC error). The session
+                    # goes on with its own, and the chat says which. A refused
+                    # permission mode stops the prompt instead (below).
+                    (e isa ErrorException && id != "mode") || rethrow()
+                    @warn "the agent refused a saved session setting" project_id = s.project_id id val exception = e
+                    push!(refused, "$(id) $(repr(val)) ($(e.msg))")
+                    continue
+                end
                 client(s.agent) === cli || return
                 adopt_config_options!(s, result) || patch_config_value!(s, id, val)
                 if id == "mode"
@@ -4726,6 +4767,8 @@ function apply_session_config!(model::ChatModel; wait::Bool = false, submission 
                     confirmed == val || error("The agent did not accept the saved permission mode '$val' (reported '$confirmed').")
                 end
             end
+            isempty(refused) || (s.last_error[] = "The agent did not take the saved " *
+                join(refused, ", ") * ". Pick another in the chat header or under Session defaults.")
         end
     end
     task = @async try
@@ -7113,6 +7156,9 @@ function start_chat_client!(model::ChatModel; replay_tail::Int = 200)
     # `show_in_header`.)
     shared(model).session_meta[] =
         Any[AgentClientProtocol.parse_config_options(cli.session_result)...]
+    # The home "Session defaults" offer this agent's choices from here on, not
+    # only once a session changed one of its settings.
+    cache_config_options!(model, shared(model).session_meta[])
     # Assert this thread's permission mode / effort / model on the live session —
     # fresh OR resume — since claude doesn't remember them across resume. The
     # first prompt waits for restoration before reaching the agent.
@@ -7868,31 +7914,53 @@ function defaults_options(reported)
     return rows
 end
 
+# The agents with a row in the home "Session defaults": those whose sessions
+# reported options, those with defaults set, and the default agent, so a fresh
+# server can set its mode and effort before any chat ran.
+function defaults_agents(state::ServerState, reported, defs)
+    shown = union(keys(reported), keys(defs), (provider_name(default_provider()),))
+    return [p for p in current_providers() if provider_name(p) in shown]
+end
+
+# One agent's row: its options, each showing its default.
+function defaults_row(provider, reported, defs, pick::Observable)
+    pills = [begin
+        cur = get(defs, base.id, base.current_value)
+        o = AgentClientProtocol.ConfigOption(base.id, base.name, base.description,
+                                             base.category, String(cur), base.choices)
+        config_pick_pill(o, pick; lc = o.category == "mode")
+    end for base in defaults_options(reported)]
+    return DOM.div(DOM.span(label(provider); class = "bt-defaults-agent"), pills;
+                   class = "bt-header-meta bt-defaults-bar")
+end
+
 # `state` must be the SHARED state (default_session_config / last_config_options
 # are shared, not bridged — see `Base.copy`), so a pick reaches every session +
 # `effective_session_config`.
 function session_defaults_bar(session::Bonito.Session, state::ServerState)
-    pick = Observable(["", ""])
-    on(session, pick) do sel
-        (sel isa AbstractVector && length(sel) == 2 && !isempty(String(sel[1]))) || return
-        cfg_id, value = String(sel[1]), String(sel[2])
-        pick[] = ["", ""]                       # reset so the same pill can re-fire
-        @lock state.lock let
-            d = copy(state.default_session_config[])
-            d[cfg_id] = value
-            state.default_session_config[] = d  # shared → all home views + bring-ups
+    # One pick channel per agent: a pick says which agent's default it sets.
+    picks = Dict{String,Observable}()
+    for p in current_providers()
+        name = provider_name(p)
+        pick = Observable(["", ""])
+        on(session, pick) do sel
+            (sel isa AbstractVector && length(sel) == 2 && !isempty(String(sel[1]))) || return
+            cfg_id, value = String(sel[1]), String(sel[2])
+            pick[] = ["", ""]                       # reset so the same pill can re-fire
+            @lock state.lock let
+                d = deepcopy(state.default_session_config[])
+                get!(Dict{String,String}, d, name)[cfg_id] = value
+                state.default_session_config[] = d  # shared → all home views + bring-ups
+            end
+            save_settings!(state)
         end
-        save_settings!(state)
+        picks[name] = pick
     end
     bar = map(session, state.last_config_options, state.default_session_config) do reported, defs
-        rows = defaults_options(reported)
-        pills = [begin
-            cur = get(defs, base.id, base.current_value)
-            o = AgentClientProtocol.ConfigOption(base.id, base.name, base.description,
-                                                 base.category, String(cur), base.choices)
-            config_pick_pill(o, pick; lc = o.category == "mode")
-        end for base in rows]
-        DOM.div(pills; class = "bt-header-meta bt-defaults-bar")
+        DOM.div([defaults_row(p, get(reported, provider_name(p), Any[]),
+                              get(defs, provider_name(p), Dict{String,String}()), picks[provider_name(p)])
+                 for p in defaults_agents(state, reported, defs)];
+                class = "bt-defaults-rows")
     end
     DOM.div(DOM.span("Session defaults"; class = "bt-defaults-label"), bar;
             class = "bt-defaults")

@@ -1507,6 +1507,12 @@ const ChatStyles = Bonito.Styles(
     # (the home has room, unlike the single-line chat header).
     CSS(".bt-defaults-bar",
         "flex-wrap" => "wrap"),
+    # One row per agent: its name, then its pills.
+    CSS(".bt-defaults-rows",
+        "display" => "flex", "flex-direction" => "column", "gap" => "6px"),
+    CSS(".bt-defaults-agent",
+        "font-size" => "var(--bw-font-size-ui)", "color" => "var(--bw-text-muted)",
+        "min-width" => "7em", "user-select" => "none"),
 
     # ── Home "Debug BonitoAgents" control ────────────────────────────────────
     # The worker picker and its button on one row; the picker borrows the

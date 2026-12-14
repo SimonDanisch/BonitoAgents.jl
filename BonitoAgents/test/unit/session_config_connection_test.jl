@@ -33,9 +33,10 @@
             @test only(model.session_meta[]).current_value == "new"
             @test only(only(model.session_meta[]).choices).value == "new"
         end
-        # A saved choice from a previous provider is ignored if this provider
-        # does not advertise it, so it cannot poison either its menu or startup.
-        st.default_session_config[] = Dict("model" => "old")
+        # Another agent's defaults are not this one's: nothing is asserted, so a
+        # Codex model cannot poison a Claude chat's menu or startup.
+        other = BT.AgentProviders.provider_name(model.agent.provider) == "Codex" ? "ClaudeCode" : "Codex"
+        st.default_session_config[] = Dict(other => Dict("model" => "old"))
         BT.apply_session_config!(model; wait = true)
         @test !isready(fresh.conn.transport.requests)
         @test only(model.session_meta[]).current_value == "new"
