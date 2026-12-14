@@ -61,7 +61,17 @@
     for t in MCP.TOOLS
         @test length(t.summary) <= 400
         isempty(t.details) || @test occursin("bt_help(topic=\"$(t.name)\")", specs[t.name]["description"])
-        isempty(t.details) || @test MCP.help_text(t.name) == "# $(t.name)\n" * t.details
+    end
+    # Every manual, with the dev tools switched on; a tool switched off has none,
+    # as absent from the manual as from the tool list.
+    withenv("BONITOAGENTS_DEV_TOOLS" => "1") do
+        for t in MCP.available_tools()
+            isempty(t.details) || @test MCP.help_text(t.name) == "# $(t.name)\n" * t.details
+        end
+        @test startswith(MCP.help_text("bt_dev_logs"), "# bt_dev_logs\n")
+    end
+    withenv("BONITOAGENTS_DEV_TOOLS" => nothing) do
+        @test startswith(MCP.help_text("bt_dev_logs"), "There is no topic")
     end
     # 48k characters of descriptions before (2026-12-14).
     @test sum(s -> length(s["description"]), values(specs)) < 6_000
