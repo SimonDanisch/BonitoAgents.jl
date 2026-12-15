@@ -60,6 +60,7 @@ export_md!(ex::ChatExport, m::AgentMsg) = (paragraph(ex, "## 🤖 Assistant"); p
 
 export_md!(ex::ChatExport, m::SummaryMsg) =
     (paragraph(ex, "## 📝 Summary (/compact)"); paragraph(ex, m.text))
+export_md!(ex::ChatExport, m::NoteMsg) = paragraph(ex, "*" * m.text * "*")
 
 function export_md!(ex::ChatExport, m::ThoughtMsg)
     paragraph(ex, "### 💭 Reasoning")

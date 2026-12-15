@@ -445,67 +445,23 @@ function bring_up_project_session!(state::ServerState, p::ProjectInfo;
     # yet) opens BLANK until the user types ("an old chat is sometimes empty").
     # When we're resuming and have no local history to show, bind the agent NOW
     # so the history replays straight away. Async so the chat view still mounts
-    # instantly; the replayed `msgs.count` fills it in. (A chat that already has
-    # stored history renders it immediately and needs no eager bind — and
-    # skipping it there also avoids a needless `reconcile_replay!`.)
-    # ALSO bind eagerly when we DO have local history but the session's jsonl
-    # has advanced since our last reconcile (the user continued the session in
-    # the Claude Code CLI / another server): without this the chat shows a
-    # frozen snapshot until the first send — and the bind-triggered reconcile
-    # then floods the adopted history in around the user's message. The
-    # watermark is a per-chat stamp file updated after every reconcile; the
-    # session's freshness comes from the worker scan (`state.discovered`).
+    # instantly; the replayed `msgs.count` fills it in. A chat that already has
+    # stored history renders it immediately and needs no eager bind: work done
+    # on its session outside BonitoAgents comes in only through "Sync with
+    # outside work" (`sync_outside_work!`).
     # A fresh chat binds eagerly too: its config pills (model, permission mode)
     # ride the `session/new` result, so lazy binding left "+ new thread" showing
     # neither until the user had already sent something.
-    eager_bind = if p.resume_session_id !== nothing
-        isempty(shared(model).msgs_store) || session_advanced_since_sync(state, p)
-    else
-        isempty(shared(model).msgs_store)      # brand-new thread, nothing to show yet
-    end
-    if eager_bind
+    if isempty(shared(model).msgs_store)
         Base.errormonitor(@async try
             restart_chat_session!(model)
         catch e
             @warn "eager bind on open failed" project_id = p.id exception = (e, catch_backtrace())
         end)
-    else
-        maybe_resync_on_open!(state, p, model)
     end
 
     fire_auto_prompt!(model)
     return model
-end
-
-# How stale a worker's scan may be before opening a chat refreshes it: long
-# enough that clicking between chats doesn't scan on every click.
-const RESCAN_ON_OPEN_AFTER = 30.0
-
-"""
-    maybe_resync_on_open!(state, p, model)
-
-Refresh `p`'s worker scan when it's stale, then bind if the session moved on.
-
-`session_advanced_since_sync` reads `state.discovered`, which was only ever
-refreshed on a worker's FIRST connect or by the Rescan button — so continuing a
-session in the Claude CLI left the freshness signal itself stale, and re-opening
-the chat showed a frozen snapshot. Async: the view mounts immediately and the
-replayed history fills in.
-"""
-function maybe_resync_on_open!(state::ServerState, p::ProjectInfo, model)
-    p.resume_session_id === nothing && return nothing
-    last = lock(() -> get(state.last_scan, p.worker_id, 0.0), state.lock)
-    time() - last < RESCAN_ON_OPEN_AFTER && return nothing
-    Base.errormonitor(@async try
-        # A Claude chat's session is in the session files: no agent needs to
-        # start for it. Another agent's is known only by asking the agents.
-        scan_and_store!(state, p.worker_id; agents = !(project_provider(p) isa ClaudeCodeAgent))
-        # Re-ask now that the scan is current; bind only if it actually moved.
-        session_advanced_since_sync(state, p) && restart_chat_session!(model)
-    catch e
-        @warn "resync on open failed" project_id = p.id exception = (e, catch_backtrace())
-    end)
-    return nothing
 end
 
 # Short alias used by the move/copy plumbing below + the "Sync to server"

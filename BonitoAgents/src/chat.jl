@@ -622,35 +622,41 @@ end
 UserMsg(text::AbstractString) = UserMsg(String(text), false, 0, false, nothing)
 UserMsg(chat::ChatModel, text::AbstractString) = UserMsg(String(text), false, 0, false, chat)
 
-# A `/compact` session summary, rendered as a centered separator block — NOT a
-# user message. Claude Code persists it in its jsonl as a synthetic user record
-# with `isCompactSummary: true`, but claude-agent-acp doesn't surface that flag
-# over ACP — only the body text. We route on the stable prefix instead (see
-# `SUMMARY_PREFIX` / `is_summary_text`). `html` caches the rendered markdown the
-# same way `AgentMsg` does.
+# A context compaction (`AgentClientProtocol.Compaction`), rendered as a
+# centered separator line with the summary collapsed under it — NOT a user
+# message. `status` is the compaction's (`in_progress` while it runs); `text`
+# is its summary, or the error of a failed one. `html` caches the rendered
+# markdown the same way `AgentMsg` does.
 mutable struct SummaryMsg <: ChatMsg
-    # Wire identity for the JS node cache: `summary_final` targets the bubble
+    # Wire identity for the JS node cache: `summary_update` targets the line
     # by id (a DOM-only lookup missed virtually-scrolled-out summaries).
-    # Reload-constructed summaries get a fresh uuid — finals only happen live.
+    # Reload-constructed summaries get a fresh uuid — updates only happen live.
     id::String
     text::String
     html::String
+    status::String
     chat::Union{ChatModel,Nothing}
 end
-SummaryMsg(text::AbstractString) = SummaryMsg(string(uuid4()), String(text), "", nothing)
-SummaryMsg(chat::ChatModel, text::AbstractString) = SummaryMsg(string(uuid4()), String(text), "", chat)
+SummaryMsg(text::AbstractString) = SummaryMsg(string(uuid4()), String(text), "", "completed", nothing)
+SummaryMsg(chat::ChatModel, c::AgentClientProtocol.Compaction) =
+    SummaryMsg(string(uuid4()), compaction_text(c), "", c.status, chat)
+compaction_text(c::AgentClientProtocol.Compaction) = c.status == "failed" ? c.error : c.summary
+
+# A short note from BonitoAgents itself in the transcript ("Added 3 messages
+# from work on this session outside BonitoAgents."): the same centered
+# separator, always shown.
+struct NoteMsg <: ChatMsg
+    id::String
+    text::String
+end
+NoteMsg(text::AbstractString) = NoteMsg(string(uuid4()), String(text))
+
 # Under MARKDOWN_LOCK (reentrant — markdown_html locks it again): the
-# read-render-write must be atomic against `append!`'s text-grow+cache-clear,
-# see the lock's doc near its definition.
+# read-render-write must be atomic against an update's text change + cache
+# clear, see the lock's doc near its definition.
 ensure_html!(m::SummaryMsg) = @lock MARKDOWN_LOCK begin
     isempty(m.html) ? (m.html = markdown_html(m.text)) : m.html
 end
-
-# The exact opening Claude Code writes on `/compact` resume. Verbatim Claude
-# Code text — extremely unlikely as a real user message, and the only signal we
-# get from ACP (claude-agent-acp drops `isCompactSummary` on the wire).
-const SUMMARY_PREFIX = "This session is being continued from a previous conversation that ran out of context."
-is_summary_text(text::AbstractString) = startswith(lstrip(text), SUMMARY_PREFIX)
 
 mutable struct AgentMsg <: ChatMsg
     id::String
@@ -2682,9 +2688,13 @@ function msg_to_dict(m::AgentMsg, ::Union{ChatHistory,Nothing} = nothing)
     Dict{String,Any}("type" => "agent", "id" => m.id, "html" => ensure_html!(m))
 end
 
-function msg_to_dict(m::SummaryMsg, ::Union{ChatHistory,Nothing} = nothing)
-    Dict{String,Any}("type" => "summary", "id" => m.id, "html" => ensure_html!(m))
-end
+# `empty`: no summary to open. Codex reports a compaction without one, and a
+# running one has none yet.
+msg_to_dict(m::SummaryMsg, ::Union{ChatHistory,Nothing} = nothing) =
+    Dict{String,Any}("type" => "summary", "id" => m.id, "html" => ensure_html!(m),
+                     "status" => m.status, "empty" => isempty(strip(m.text)))
+msg_to_dict(m::NoteMsg, ::Union{ChatHistory,Nothing} = nothing) =
+    Dict{String,Any}("type" => "note", "id" => m.id, "html" => markdown_html(m.text))
 
 msg_to_dict(m::ToolMsg, history::Union{ChatHistory,Nothing} = nothing) = tool_header_dict(m, history)
 
@@ -4206,11 +4216,6 @@ function flush_chunk!(m::AgentMsg)
     return nothing
 end
 Base.append!(m::UserMsg, t::AbstractString) = (m.text *= t; chat_emit(m.chat, wire_chunk(m, t)); m)
-# Summaries arrive whole on replay; live they can stream through `process_update!`
-# like a UserMessage. Append clears the HTML cache so the eventual close-time
-# render reflects the full text.
-Base.append!(m::SummaryMsg, t::AbstractString) =
-    (@lock MARKDOWN_LOCK begin; m.text *= t; m.html = ""; end; m)
 
 # Finalize a message: persist to the history (per-type writer) + emit its closing
 # event. UserMsg / TodoListMsg have no `*_final` event; a ToolMsg only persists once
@@ -4298,6 +4303,25 @@ function Base.close(m::ToolMsg)
     nothing
 end
 Base.close(m::SummaryMsg) = (ensure_html!(m); append_block(m.chat.chat_session, m); chat_emit(m.chat, wire_final(m)); nothing)
+
+# A live compaction: the line follows the compaction's status and summary until
+# it ends; `close` stores a completed one.
+to_message(chat::ChatModel, m::AgentClientProtocol.Compaction) = SummaryMsg(chat, m)
+function process_update!(b::SummaryMsg, m::AgentClientProtocol.Compaction; from::Int = 0)
+    try
+        AgentClientProtocol.each_update(m) do c
+            @lock MARKDOWN_LOCK begin
+                b.status = c.status
+                b.text = compaction_text(c)
+                b.html = ""
+            end
+            chat_emit(b.chat, wire_final(b))
+        end
+    finally
+        close(b)
+    end
+    return nothing
+end
 
 # ── Wire-dict builders (the browser protocol; byte-identical to before) ─────
 # CommonMark for rendering — `Bonito.bonito_parser()` already turns on the
@@ -4464,10 +4488,9 @@ wire_new(::ChatModel, m::ThoughtMsg) = msg_to_dict(m)
 wire_new(::ChatModel, m::UserMsg) = msg_to_dict(m)
 wire_new(model::ChatModel, m::ToolMsg) = tool_header_dict(m, model.history)
 wire_new(model::ChatModel, m::TodoListMsg) = msg_to_dict(m, model.history)
-# Summary opens as a centered placeholder; `close` ships the rendered html
-# (targeted by id — see `onSummaryFinal` in bonitoagents.js).
-wire_new(::ChatModel, m::SummaryMsg) =
-    Dict{String,Any}("type" => "summary", "id" => m.id, "html" => "", "streaming" => true)
+# A compaction's line opens with its status; `summary_update` follows it to the
+# end (targeted by id — see `onSummaryUpdate` in bonitoagents.js).
+wire_new(::ChatModel, m::SummaryMsg) = msg_to_dict(m)
 
 # Stream the FULL rendered html of the message-so-far rather than the text
 # delta — so a live agent message reads as proper markdown (lists, headings,
@@ -4483,7 +4506,9 @@ wire_chunk(m::UserMsg, t) = Dict{String,Any}("type" => "user_chunk", "text" => t
 
 wire_final(m::AgentMsg) = Dict{String,Any}("type" => "agent_final", "id" => m.id, "html" => ensure_html!(m))
 wire_final(m::ThoughtMsg) = Dict{String,Any}("type" => "thought_final", "id" => m.id, "html" => markdown_html(m.text))
-wire_final(m::SummaryMsg) = Dict{String,Any}("type" => "summary_final", "id" => m.id, "html" => ensure_html!(m))
+wire_final(m::SummaryMsg) = Dict{String,Any}("type" => "summary_update", "id" => m.id,
+                                              "html" => ensure_html!(m), "status" => m.status,
+                                              "empty" => isempty(strip(m.text)))
 
 # ── Rendering one ACP message into a bubble ─────────────────────────────────
 # `process!` is the per-message renderer used by the `run_chat!` loop: turn the
@@ -4807,13 +4832,8 @@ to_message(chat::ChatModel, m::AgentClientProtocol.AgentMessage, upto::Integer) 
     AgentMsg(chat, AgentClientProtocol.text(m, upto))
 to_message(chat::ChatModel, m::AgentClientProtocol.AgentMessage) =
     AgentMsg(chat, AgentClientProtocol.text(m))
-# Compact-summary "user" messages get their own centered kind. ACP doesn't carry
-# Claude Code's `isCompactSummary` flag, so we route on the verbatim opening.
-function to_message(chat::ChatModel, m::AgentClientProtocol.UserMessage,
-                    upto::Integer = typemax(Int))
-    t = AgentClientProtocol.text(m, upto)
-    return is_summary_text(t) ? SummaryMsg(chat, t) : UserMsg(chat, t)
-end
+to_message(chat::ChatModel, m::AgentClientProtocol.UserMessage, upto::Integer = typemax(Int)) =
+    UserMsg(chat, AgentClientProtocol.text(m, upto))
 # Typed dispatch on the ACP variant — one method per concrete `ToolCall`.
 to_message(chat::ChatModel, tc::AgentClientProtocol.GenericTool)   = build_tool_msg(chat, tc)
 to_message(chat::ChatModel, tc::AgentClientProtocol.BashCall)      = build_tool_msg(chat, tc)
@@ -5094,7 +5114,7 @@ auto_expand_body(m::JuliaEvalCall, snap_content) =
 # already its end opens the same way: a tool is one object updated in place, so
 # a quick call can be over before the chat first sees it, already "completed"
 # (e2e:codex_wire on CI). Not one shown running: it opened then, and may have
-# been closed since. History never comes through here (`reconcile_replay!`).
+# been closed since. History never comes through here (`adopt_replay!`).
 opens_as_finished_run(::ToolMsg, shown_running::Bool) = false
 opens_as_finished_run(m::JuliaEvalCall, shown_running::Bool) =
     !shown_running && !isempty(m.code)
@@ -7100,19 +7120,18 @@ function note_bound!(state::ServerState, pid::AbstractString)
     return nothing
 end
 
-# Whether a replay cut to its tail (`start!`'s `replay_tail`) misses this chat's
-# newest messages: the session went on elsewhere for longer than the tail, and
-# the reconciler would find no anchor and rebuild the chat from the tail alone.
-function tail_misses_history(model::ChatModel)
-    replay_cut(model.agent) || return false
-    existing = lock(() -> copy(model.msgs_store), model.lock)
-    return plan_reconcile(existing, filter(keep_in_history, replay(model.agent)), 0).mode == :diverged
-end
-
-# `replay_tail`: a chat that has its history asks a resumed session for only the
-# end of its replay (agents.jl `start!`). The reconciler needs no more: it
-# anchors on our newest messages and adopts what follows them.
-function start_chat_client!(model::ChatModel; replay_tail::Int = 200)
+# A resumed session replays the agent's own record of it (`session/load`). The
+# chat keeps its own record and never takes the agent's in its place: doing that
+# whenever the two did not line up replaced transcripts with much shorter ones
+# and lost thousands of messages. So the replay is used only by a chat without
+# history (a session brought in from outside starts from it) and by `sync`
+# ("Sync with outside work", `sync_outside_work!`), which adds what the agent
+# has after our newest messages. Every other start asks the worker to cut the
+# replay to one message (agents.jl `start!`): nothing of it is used.
+#
+# Returns what the sync did (`adopt_replay!`), or `nothing` when it took no
+# replay.
+function start_chat_client!(model::ChatModel; sync::Bool = false)
     # fs/* RPCs delegate to the stock FSRequestHandler; permission requests
     # render as interactive cards (see ChatPermissionHandler above).
     # `agent_cwd(agent)` is the path the agent sees (cwd locally, worker_path
@@ -7132,12 +7151,8 @@ function start_chat_client!(model::ChatModel; replay_tail::Int = 200)
     # history — inspectable via GET /acp-log/<project_id>.
     on_frame = acp_frame_logger(model.history)
     has_history = lock(() -> !isempty(model.msgs_store), model.lock)
-    start!(model.agent; on_frame, replay_tail = has_history ? replay_tail : 0)
-    if tail_misses_history(model)
-        @info "the replay's tail does not reach this chat's newest messages; loading the whole replay" project_id = model.project_id
-        stop!(model.agent)
-        start!(model.agent; on_frame)
-    end
+    use_replay = sync || !has_history
+    start!(model.agent; on_frame, replay_tail = use_replay ? 0 : 1)
     cli = client(model.agent)
     if cli !== nothing
         # A subagent's updates are ADDRESSED to it (`parentToolUseId`), so they
@@ -7164,19 +7179,16 @@ function start_chat_client!(model::ChatModel; replay_tail::Int = 200)
     # first prompt waits for restoration before reaching the agent.
     apply_session_config!(model)
     new_session_id = cli.session_id
+    synced = nothing
     if isempty(replay_msgs)
         # No replay (fresh session/new, or an agent without resume). If WE
-        # have history but claude doesn't (the session changed under us), feed
-        # ours forward as a one-shot text prelude on the next prompt.
+        # have history but the agent doesn't (the session changed under us),
+        # feed ours forward as a one-shot text prelude on the next prompt.
         if !isempty(model.msgs_store) && prev_session_id != new_session_id
             arm_history_replay!(model)
         end
-    else
-        # claude resumed and re-streamed its history — reconcile into the history
-        # (keep ours canonical, adopt only what we're missing). Mutually
-        # exclusive with the prelude: claude HAS memory here, so we never
-        # double-feed it ours.
-        reconcile_replay!(model, replay_msgs)
+    elseif use_replay
+        synced = adopt_replay!(model, replay_msgs; note = has_history)
     end
     update_session_id!(model.chat_session, new_session_id)
     # Bind the agent's session id onto the project. A fresh `session/new` chat
@@ -7195,7 +7207,7 @@ function start_chat_client!(model::ChatModel; replay_tail::Int = 200)
     note_bound!(model.state, model.project_id)
     # Messages held while no session could be brought up go out now.
     wake_outbox!(model)
-    return nothing
+    return synced
 end
 
 # Make a chat LIVE for VIEWING — cache it, start its consumer + poller — WITHOUT
@@ -7234,8 +7246,9 @@ end
 # CURRENT `model.agent` (so it reflects the latest provider). Errors are
 # caught + recorded on `last_error` (the session is left dead, not crashed) so
 # the worker loop in `restart_chat_session!` can keep going.
-function bring_up_once!(model::ChatModel)
+function bring_up_once!(model::ChatModel; sync::Bool = false)
     s = shared(model)
+    synced = nothing
     try
         old = client(model.agent)
         # stop! is idempotent + total: stdin EOF / WS peer close makes the
@@ -7269,7 +7282,7 @@ function bring_up_once!(model::ChatModel)
         # the new client can emit against it.
         chat_emit(s, Dict{String,Any}("type" => "session_reset"))
 
-        start_chat_client!(model)      # brings up a fresh client[]; consumer keeps running
+        synced = start_chat_client!(model; sync)   # a fresh client[]; the consumer keeps running
         s.session_alive[] = true
         s.last_error[] = ""
         chat_emit(s, Dict{String,Any}(
@@ -7279,10 +7292,12 @@ function bring_up_once!(model::ChatModel)
         s.last_error[] = "restart failed: $(sprint(showerror, e))"
         @error "restart_chat_session! failed" exception=(e, catch_backtrace())
     end
-    return nothing
+    return synced
 end
 
-function restart_chat_session!(model::ChatModel)
+# `sync`: take the agent's whole history and add what it has after our newest
+# messages (`sync_outside_work!`). Returns what that did, `nothing` without it.
+function restart_chat_session!(model::ChatModel; sync::Bool = false)
     s = shared(model)
     # Register this request (bump the generation) and decide who runs the work.
     # If a worker is already in flight we just leave our bumped generation for it
@@ -7300,13 +7315,15 @@ function restart_chat_session!(model::ChatModel)
         AgentClientProtocol.wait_closed(running; timeout = 20.0)
         return nothing
     end
+    synced = nothing
     try
         # Loop until we've satisfied the newest request: if another restart was
         # requested (generation bumped) while we were bringing one up, go again
         # so the FINAL session reflects the last switch's provider.
         while true
             target = lock(() -> s.restart_gen[], s.restart_lock)
-            bring_up_once!(model)
+            r = bring_up_once!(model; sync)
+            r === nothing || (synced = r)
             done = lock(s.restart_lock) do
                 s.restart_gen[] == target || return false   # a newer request arrived mid-restart: run again
                 restart_done!(s)
@@ -7321,7 +7338,7 @@ function restart_chat_session!(model::ChatModel)
         lock(() -> restart_done!(s), s.restart_lock)
         rethrow()
     end
-    return nothing
+    return synced
 end
 
 # The running bring-up is done: release whoever waits on it. Under `restart_lock`.
@@ -7487,9 +7504,12 @@ keep_in_history(m::AgentClientProtocol.ToolCall)     = true
 # card to the resumed conversation. (Replay ends like any other stream, so
 # `close_turn!` seals whatever plan the history left live.)
 keep_in_history(m::AgentClientProtocol.Plan)         = m.live
+# A compaction that went through is history (its summary line); one that failed
+# or was cancelled changed nothing.
+keep_in_history(m::AgentClientProtocol.Compaction)   = m.status == "completed"
 # Metadata messages (config/mode/usage/commands) are session state, not
 # history. Explicit methods, not a `::Message` fallback: a NEW message kind
-# reaching the reconciler should fail loudly so its history policy is a
+# reaching `adopt_replay!` should fail loudly so its history policy is a
 # decision, not an accident.
 keep_in_history(::AgentClientProtocol.ConfigUpdate)   = false
 keep_in_history(::AgentClientProtocol.SessionNotice)  = false
@@ -7501,14 +7521,14 @@ keep_in_history(::AgentClientProtocol.CommandsUpdate) = false
 # claude's tool_use id (the one id that survives the replay, stored as ToolMsg.id);
 # user/agent turns on text; plans on entries. Different shapes never match.
 msg_matches(a::ToolMsg,  b::AgentClientProtocol.ToolCall)     = tool_id(a) == b.id
-function msg_matches(a::UserMsg, b::AgentClientProtocol.UserMessage)
-    t = AgentClientProtocol.text(b)
-    return !is_summary_text(t) && strip(a.text) == strip(t)
-end
-function msg_matches(a::SummaryMsg, b::AgentClientProtocol.UserMessage)
-    t = AgentClientProtocol.text(b)
-    return is_summary_text(t) && strip(a.text) == strip(t)
-end
+msg_matches(a::UserMsg, b::AgentClientProtocol.UserMessage) =
+    strip(a.text) == strip(AgentClientProtocol.text(b))
+# A compaction has a different id live and replayed (claude-agent-acp), and its
+# summary was stored in other forms before (the framed user text, or nothing
+# but the old `compact` tool card), so any compaction stands for any other at
+# the same place.
+msg_matches(::SummaryMsg, ::AgentClientProtocol.Compaction)        = true
+msg_matches(::CompactionToolMsg, ::AgentClientProtocol.Compaction) = true
 msg_matches(a::AgentMsg, b::AgentClientProtocol.AgentMessage) =
     strip(a.text) == strip(AgentClientProtocol.text(b))
 msg_matches(a::TodoListMsg, b::AgentClientProtocol.Plan)         = plan_entries_compatible(a.entries, b.entries)
@@ -7521,8 +7541,8 @@ msg_matches(::ChatMsg,   ::AgentClientProtocol.Message)       = false
 # stored bubble may be display-stripped of finished carry-over
 # (`process_todo!`) while the replay re-sends claude's full cumulative list.
 # A stored list "matches" a replayed one when its contents appear in the
-# replayed contents in order — tight enough to anchor the reconciler, loose
-# enough that neither transform breaks resume.
+# replayed contents in order: tight enough to anchor `plan_adopt`, loose
+# enough that neither transform breaks it.
 function plan_entries_compatible(stored, replayed)
     isempty(stored) && return isempty(replayed)
     i = 1
@@ -7545,78 +7565,61 @@ function longest_matched_prefix(existing, candidates)
 end
 
 """
-    plan_reconcile(existing, candidates, npending) -> (; mode, adopt, insert_at)
+    plan_adopt(existing, candidates) -> (; mode, adopt)
 
-Decide how a resumed session's replay merges into the stored history. Pure —
-takes a store snapshot, the `keep_in_history`-filtered replay, and the number
-of TRAILING store messages that are fresh user bubbles the agent hasn't seen
-yet (`pending_sends`); returns a plan, mutates nothing.
+Which messages of the agent's history (`candidates`, already `keep_in_history`
+filtered) come after this chat's newest ones (`existing`). Pure: returns a plan,
+mutates nothing.
 
-- `mode == :noop`     — nothing to adopt (identical histories, or the replay is
-                        a strict prefix of ours: claude knows LESS than we do,
-                        e.g. a forked session — never truncate, never merge).
-- `mode == :append`   — `adopt` (replay messages, in order) splices in AFTER
-                        store index `insert_at` — i.e. after the known history,
-                        always BEFORE the pending user bubbles, which stay the
-                        last messages (the "my message is gone" invariant).
-- `mode == :diverged` — no anchor exists anywhere: the caller rebuilds from the
-                        replay (backing the old transcript up) instead of
-                        guessing a merge.
+- `mode == :noop`     nothing to add: the same history, or the agent's is a
+                      start of ours (it knows less than we do, e.g. a forked
+                      session).
+- `mode == :append`   `adopt` (agent messages, in order) goes after our last one.
+- `mode == :diverged` our newest messages are not in the agent's history, so
+                      there is no place to add after.
 
-Anchoring: the shared-prefix fast path first (the pre-compaction common case).
-When the replay's FRONT diverges — claude compacted, so the replay now opens
-with a summary we never stored — anchor on our LAST known messages instead:
-the longest run (up to 5) of them found as a contiguous match inside the
-replay, nearest the replay's end. Only what follows that run is adopted, so
+Anchoring: the shared start first. When the agent's history starts differently
+(it compacted, so it opens with a summary we never stored), anchor on our last
+messages instead: the longest run (up to 5) of them found in a row inside the
+agent's history, nearest its end. Only what follows that run is adopted, so
 overlap can never duplicate.
 """
-function plan_reconcile(existing::AbstractVector, candidates::AbstractVector,
-                        npending::Integer)
-    npend = clamp(Int(npending), 0, length(existing))
-    known = @view existing[1:(end - npend)]
-    insert_at = length(known)
-    if isempty(known)
-        return isempty(candidates) ? (; mode = :noop, adopt = candidates[1:0], insert_at) :
-                                     (; mode = :append, adopt = candidates, insert_at)
-    end
-    p = longest_matched_prefix(known, candidates)
-    if p == length(known)
+function plan_adopt(existing::AbstractVector, candidates::AbstractVector)
+    none = candidates[1:0]
+    isempty(existing) && return isempty(candidates) ? (; mode = :noop, adopt = none) :
+                                                      (; mode = :append, adopt = candidates)
+    p = longest_matched_prefix(existing, candidates)
+    if p == length(existing)
         adopt = candidates[(p + 1):end]
-        return isempty(adopt) ? (; mode = :noop, adopt, insert_at) :
-                                (; mode = :append, adopt, insert_at)
+        return (; mode = isempty(adopt) ? :noop : :append, adopt)
     end
-    # The whole replay matched but our history continues past it: claude has
-    # LESS than we do (forked/stale session). Nothing to adopt.
-    p == length(candidates) && return (; mode = :noop, adopt = candidates[1:0], insert_at)
-    # Suffix anchor: our newest known messages, found as a contiguous run in
-    # the replay (scanning for the run CLOSEST to the replay's end, so a text
-    # repeated earlier in the conversation can't hijack the anchor).
-    for k in min(5, length(known)):-1:1
-        run = @view known[(end - k + 1):end]
+    # The whole agent history matched but ours continues past it.
+    p == length(candidates) && return (; mode = :noop, adopt = none)
+    # Our newest messages as a run in the agent's history, scanning for the run
+    # CLOSEST to its end, so a text repeated earlier can't take the anchor.
+    for k in min(5, length(existing)):-1:1
+        run = @view existing[(end - k + 1):end]
         for j in (length(candidates) - k):-1:0
             if all(msg_matches(run[i], candidates[j + i]) for i in 1:k)
                 adopt = candidates[(j + k + 1):end]
-                return isempty(adopt) ? (; mode = :noop, adopt, insert_at) :
-                                        (; mode = :append, adopt, insert_at)
+                return (; mode = isempty(adopt) ? :noop : :append, adopt)
             end
         end
     end
-    return (; mode = :diverged, adopt = candidates, insert_at)
+    return (; mode = :diverged, adopt = none)
 end
 
-# Convert one replayed ACP message into its stored ChatMsg form — NO store or
-# history mutation here (the caller decides between the append fast path and
-# the splice/rewrite path). The only side effect is the id-keyed tool-content
+# Convert one replayed ACP message into its stored ChatMsg form, with NO store or
+# history mutation here (`adopt_replay!` appends). The only side effect is the id-keyed tool-content
 # file, which is position-independent.
 replayed_to_msg(model::ChatModel, m::AgentClientProtocol.AgentMessage) =
     AgentMsg(string(uuid4()), AgentClientProtocol.text(m))
 # The UserMsg carries the chat back-ref so its wire dict can resolve the
 # project's /attachment URLs (msg_to_dict) — a parentless UserMsg renders
 # the raw "[attached files …]" suffix instead of the inline gallery.
-function replayed_to_msg(model::ChatModel, m::AgentClientProtocol.UserMessage)
-    t = AgentClientProtocol.text(m)
-    return is_summary_text(t) ? SummaryMsg(t) : UserMsg(shared(model), t)
-end
+replayed_to_msg(model::ChatModel, m::AgentClientProtocol.UserMessage) =
+    UserMsg(shared(model), AgentClientProtocol.text(m))
+replayed_to_msg(model::ChatModel, m::AgentClientProtocol.Compaction) = SummaryMsg(m.summary)
 function replayed_to_msg(model::ChatModel, m::AgentClientProtocol.ToolCall)
     isempty(m.content) || persist_tool_content!(model.history, m)
     msg = replayed_tool_msg(m)
@@ -7664,97 +7667,57 @@ function replayed_tool_msg(tc::AgentClientProtocol.MCPCall)
     return m
 end
 
-# ── Sync watermark ───────────────────────────────────────────────────────────
-# A per-chat stamp recording WHEN we last reconciled against claude's session.
-# `session_advanced_since_sync` compares it with the session jsonl's mtime from
-# the worker scan (`state.discovered`) so opening a chat whose session moved on
-# (continued in the Claude Code CLI, another server, …) triggers an eager
-# re-sync instead of showing a frozen snapshot until the first send.
-sync_stamp_path(chat_dir::AbstractString) = joinpath(chat_dir, "sync.stamp")
+# ── Taking the agent's history ───────────────────────────────────────────────
+"""
+    adopt_replay!(model, replay; note = false) -> (; mode, added)
 
-function mark_history_synced!(model::ChatModel)
-    try
-        write(sync_stamp_path(model.chat_dir), string(time()))
-    catch e
-        @warn "sync stamp write failed" chat_dir = model.chat_dir exception = e
-    end
-    return nothing
-end
-
-function session_advanced_since_sync(state::ServerState, p::ProjectInfo)
-    p.resume_session_id === nothing && return false
-    stamp = try
-        parse(Float64, strip(read(sync_stamp_path(chat_storage_dir(state, p.id, p.server_path)), String)))
-    catch e
-        e isa InterruptException && rethrow()
-        0.0   # never synced (or unreadable stamp) → sync if the scan knows the session
-    end
-    for r in get(state.discovered[], p.worker_id, Dict{String,Any}[])
-        String(get(r, "session_id", "")) == p.resume_session_id || continue
-        t = get(r, "last_used", 0.0)
-        return (t isa Number ? Float64(t) : 0.0) > stamp
-    end
-    return false   # session unknown to the scan → don't force a bind
-end
-
-function reconcile_replay!(model::ChatModel, replay)
+Add the messages of the agent's `replay` that come after this chat's newest
+ones (`plan_adopt`), and nothing else: no message of the chat is changed or
+removed. `mode` is `:append` when it added `added` messages, `:noop` when the
+replay has nothing new, and `:diverged` when this chat's newest messages are not
+in it, so there is no place to add after (nothing is added then). `note` puts a
+line before what was added, saying where it came from.
+"""
+function adopt_replay!(model::ChatModel, replay; note::Bool = false)
     candidates = filter(keep_in_history, replay)
-    # Mutate under the lock; collect what to EMIT and emit after (listeners —
-    # the JS bridges — must never run while we hold the lock). Every tab's
-    # requests for this chat wait meanwhile, hence `locked_s` in the log.
-    t0 = time()
-    event, adopted_n = lock(model.lock) do
+    # Mutate under the lock; emit after it (listeners, the JS bridges, must
+    # never run while we hold the lock).
+    plan, n = lock(model.lock) do
         existing = model.msgs_store
-        # Pending submissions are outside history and cannot anchor a replay.
-        npending = 0
-        plan = plan_reconcile(existing, candidates, npending)
-        plan.mode == :noop && return (nothing, 0)
+        plan = plan_adopt(existing, candidates)
+        plan.mode == :append || return (plan, length(existing))
         adopted = ChatMsg[replayed_to_msg(model, m) for m in plan.adopt]
-        if plan.mode == :diverged
-            # Nothing anchors: the stored transcript and claude's session have
-            # genuinely diverged. The jsonl is the source of truth — rebuild
-            # the visible history from the replay, keep the old transcript as
-            # the chat's backup, and say so with a visible separator instead of
-            # guessing a merge (the poisoned-merge failure this replaces).
-            kept = backup_history!(model.chat_session)
-            sep = SummaryMsg("History reloaded from the live session — the stored " *
-                             "transcript had diverged" *
-                             (kept == 0 ? "." : " (the previous $kept messages are kept as the chat's backup)."))
-            pending_tail = collect(ChatMsg, existing[(end - npending + 1):end])
-            empty!(existing)
-            push!(existing, sep)
-            append!(existing, adopted)
-            append!(existing, pending_tail)
-            rewrite_history(model.chat_session, existing)
-            return (Dict{String,Any}("type" => "msgs.reload", "n" => length(existing)),
-                    length(adopted))
-        end
-        # :append — adopted history goes after the known prefix. With no
-        # pending bubbles that's the store END: plain append, exactly the old
-        # fast path (history appends, count bump). With pending bubbles it's a
-        # SPLICE before them, and the history must be rebuilt in store order.
-        if plan.insert_at == length(existing)
-            append!(existing, adopted)
-            for msg in adopted
-                append_block(model.chat_session, msg)
-            end
-            return (Dict{String,Any}("type" => "msgs.count", "n" => length(existing)),
-                    length(adopted))
-        else
-            splice!(existing, (plan.insert_at + 1):plan.insert_at, adopted)
-            rewrite_history(model.chat_session, existing)
-            return (Dict{String,Any}("type" => "msgs.reload", "n" => length(existing)),
-                    length(adopted))
-        end
+        note && pushfirst!(adopted, NoteMsg("Added $(length(plan.adopt)) messages from work on " *
+                                            "this session outside BonitoAgents."))
+        append!(existing, adopted)
+        foreach(m -> append_block(model.chat_session, m), adopted)
+        (plan, length(existing))
     end
-    locked = time() - t0
-    # Stamp even on a no-op: "we checked against the session at time X" is the
-    # watermark `session_advanced_since_sync` compares the jsonl mtime against.
-    mark_history_synced!(model)
-    event === nothing && return nothing
-    chat_emit(model, event)
-    @info "reconciled claude history" project_id = model.project_id adopted = adopted_n mode = event["type"] locked_s = round(locked; digits = 1)
-    return nothing
+    added = plan.mode == :append ? length(plan.adopt) : 0
+    added > 0 && chat_emit(model, Dict{String,Any}("type" => "msgs.count", "n" => n))
+    @info "took the agent's history" project_id = model.project_id mode = plan.mode added
+    return (; mode = plan.mode, added)
+end
+
+"""
+    sync_outside_work!(model) -> (; mode, added)
+
+"Sync with outside work": restart the chat's session with the agent's whole
+history and add what it has after this chat's newest messages, i.e. what was
+done on the session outside BonitoAgents (the agent's own app, another server).
+Only adds (`adopt_replay!`). Throws when a restart is already running or the
+session could not be brought up.
+"""
+function sync_outside_work!(model::ChatModel)
+    s = shared(model)
+    lock(() -> s.restart_inflight[], s.restart_lock) === nothing ||
+        error("the session is restarting; try again once it is up")
+    r = restart_chat_session!(model; sync = true)
+    r === nothing || return r
+    isempty(s.last_error[]) || error(s.last_error[])
+    # Up, but the agent sent no history (a fresh session, or an agent that
+    # cannot resume one): nothing to add from.
+    return (; mode = :noop, added = 0)
 end
 
 # ── DOM building (split into header / messages / input / banner) ──────────
@@ -8276,6 +8239,26 @@ function chat_header(session::Bonito.Session, model::ChatModel)
             end
         elseif action == "restart"
             restart_status[] = "__click__"
+        elseif action == "sync"
+            isempty(project_id) && return
+            sh = shared(model)
+            if lock(() -> sh.turn_in_flight[], sh.lock)
+                problem("Wait for the current turn to finish, or stop it, before syncing")
+                return
+            end
+            safe_set!(header_status, "Syncing with outside work…")
+            Base.errormonitor(@async try
+                r = sync_outside_work!(model)
+                safe_set!(header_status, "")
+                # What was added shows in the chat, after a note saying so.
+                r.mode == :noop && show_toast!(pane, "Nothing new outside BonitoAgents")
+                r.mode == :diverged && problem("Nothing was added: this chat's newest messages are not in the " *
+                                               "agent's session, so there is no place to add its messages after")
+            catch e
+                safe_set!(header_status, "")
+                @warn "sync with outside work failed" project_id exception = (e, catch_backtrace())
+                problem("Sync failed: " * first(split(sprint(showerror, e), '\n')))
+            end)
         elseif action == "delete"
             delete_prompt.ask[] = project_id
         elseif action == "rules"
@@ -8492,6 +8475,9 @@ function chat_header(session::Bonito.Session, model::ChatModel)
                 title = "Summarize the conversation so far to free up context (/compact)"),
             menu_item("Restart session", "restart"; class = "bt-header-restart",
                 title = "Stop and respawn the agent process for this chat"),
+            menu_item("Sync with outside work", "sync"; class = "bt-header-sync",
+                title = "Add what was done on this session outside BonitoAgents (in the agent's " *
+                        "own app, on another server). Restarts the session; adds messages, never removes any."),
             menu_item("Rules", "rules"; class = "bt-header-rules",
                 title = "The rules this chat's agent follows: this folder's, yours, the packages' in dev/"),
             pane === nothing ? nothing : DOM.div(; class = "bw-menu-sep"),
@@ -9074,8 +9060,7 @@ struct LensDeleteCommand <: ChatCommand;  query::String;  end
 # the transcript wants messages [s..e] (zero-based, inclusive) or, under a
 # search lens, exactly the listed indices. `epoch` is the client's reload
 # generation and `req` its request id; both are echoed on the `msgs.range`
-# reply, so a reply from before a `msgs.reload` (indices shifted by a
-# reconcile splice) or for a block the tab has since replaced is dropped
+# reply, so a reply for a block the tab has since replaced is dropped
 # client-side. -1 = absent.
 struct MsgsRequestCommand <: ChatCommand
     s::Int

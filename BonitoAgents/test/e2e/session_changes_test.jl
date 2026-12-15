@@ -18,17 +18,8 @@
 #     after navigating Home
 #
 # NOT reachable black-box through the TestKit DSL (NOTED, not silently dropped):
-#   • SummaryMsg (legacy #1): a `.bt-summary-msg` is rendered only for an ACP
-#     `UserMessage` whose text starts with `SUMMARY_PREFIX` (see
-#     `is_summary_text` + `adopt_replayed!`/`msg_for` in src/chat.jl). The mock
-#     agent (test/MockACP) has NO event that emits a
-#     `UserMessage` — a `text` event always becomes an `agent_message_chunk`
-#     (→ `.bt-agent-msg`). The legacy test reached it only by calling
-#     `BT.send!(chat, BT.SummaryMsg(...))` against an in-process model, which is
-#     exactly the internal-API path the black-box harness forbids. To cover it
-#     here we'd need a new TestKit DSL event (e.g. `user_message`/`summary`) that
-#     drives the mock to emit a `session/update` `user_message_chunk` with the
-#     summary prefix. Left as a harness gap.
+#   • SummaryMsg (legacy #1): covered by `e2e:summary_collapsed`, which drives
+#     a compaction through TestKit's `compaction` event.
 #   • Queued user bubble `.bt-queued` (legacy #9): only observable by injecting a
 #     pre-queued `UserMsg` via `send!` and manually driving
 #     `promote_queued_user_bubble!` — internal API; the production consumer pops

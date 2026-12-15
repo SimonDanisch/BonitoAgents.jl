@@ -66,6 +66,18 @@ pieces fit together.
 
 ### Fixed
 
+- A chat no longer replaces its transcript with the agent's own record when it
+  resumes. Whenever the two did not line up (after a compaction, a restart, a
+  reload of only the last 200 messages), the old version rebuilt the chat from
+  the agent's record under a "History reloaded" note. That record was often much
+  shorter, and the older messages disappeared from the chat.
+  A chat now keeps its own record. Work done on a session outside BonitoAgents
+  comes in with **Sync with outside work** in the chat's ⋯ menu, which only
+  adds messages.
+- A compaction shows as one collapsed line ("Earlier conversation summarized")
+  instead of the whole summary, and the user message after it is a message of
+  its own again: Claude reported the summary as user text, and the next prompt
+  ran into it.
 - A Claude chat was busy as soon as it was opened or its session restarted, when
   Claude Code connects Remote Control at startup (`remoteControlAtStartup` in
   its settings): Stop did not end it, only Force stop did. claude-agent-acp 0.113

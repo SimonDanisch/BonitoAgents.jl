@@ -487,6 +487,13 @@ async function mountCode(el, lib) {
     }
     bodyMounted(el);
 }
+const SUMMARY_HEADS = {
+    in_progress: 'Compacting the conversation…',
+    completed: 'Earlier conversation summarized',
+    failed: 'Compaction failed',
+    cancelled: 'Compaction cancelled'
+};
+const summaryHead = (status)=>SUMMARY_HEADS[status] || SUMMARY_HEADS.completed;
 const filterKey = (msg)=>msg.type === 'tool' ? 'tool:' + (msg.tool || 'other') : msg.type;
 const DEFAULT_HIDDEN = [
     'tool:ToolSearch'
@@ -1057,8 +1064,6 @@ class BonitoChat {
                 return;
             case 'msgs.count':
                 return this.applyCount(msg.n);
-            case 'msgs.reload':
-                return this.onMsgsReload(msg.n);
             case 'turn_begin':
                 this.turnSeq = msg.seq;
                 return;
@@ -1121,8 +1126,8 @@ class BonitoChat {
                 return this.unqueueUser(msg);
             case 'user_requeue':
                 return this.requeueUser(msg);
-            case 'summary_final':
-                return this.onSummaryFinal(msg);
+            case 'summary_update':
+                return this.onSummaryUpdate(msg);
             case 'attach_error':
                 return this.showAttachError(msg.error || 'Attachment failed');
             case 'user':
@@ -1131,6 +1136,7 @@ class BonitoChat {
             case 'tool':
             case 'plan':
             case 'summary':
+            case 'note':
                 return this.appendNewMessage(msg);
         }
     }
@@ -1175,7 +1181,7 @@ class BonitoChat {
     }
     applyCount(n) {
         if (n < this.block.count) {
-            this.onMsgsReload(n);
+            this.startOver(n);
             return;
         }
         this.block.count = n;
@@ -1190,7 +1196,7 @@ class BonitoChat {
         }
         this.ensureWindow();
     }
-    onMsgsReload(n) {
+    startOver(n) {
         this.block.count = n;
         this.block.seq = null;
         if (this.lensActive) this.runLens(this.lensQuery);
@@ -2515,13 +2521,29 @@ class BonitoChat {
             case 'summary':
                 {
                     div.className = 'bt-summary-msg';
+                    div.dataset.status = msg.status || 'completed';
+                    div.toggleAttribute('data-empty', !!msg.empty);
+                    const details = document.createElement('details');
+                    details.className = 'bt-summary-details';
+                    const head = document.createElement('summary');
+                    head.className = 'bt-summary-head';
+                    head.textContent = summaryHead(msg.status);
+                    head.addEventListener('click', (e)=>{
+                        if (div.hasAttribute('data-empty')) e.preventDefault();
+                    });
                     const inner = document.createElement('div');
                     inner.className = 'bt-summary-body';
-                    if (msg.streaming && !msg.html) {
-                        inner.textContent = 'Session continued — summary loading…';
-                    } else {
-                        inner.innerHTML = msg.html || '';
-                    }
+                    inner.innerHTML = msg.html || '';
+                    details.append(head, inner);
+                    div.appendChild(details);
+                    break;
+                }
+            case 'note':
+                {
+                    div.className = 'bt-summary-msg bt-summary-note';
+                    const inner = document.createElement('div');
+                    inner.className = 'bt-summary-body';
+                    inner.innerHTML = msg.html || '';
                     div.appendChild(inner);
                     break;
                 }
@@ -2547,19 +2569,15 @@ class BonitoChat {
             if (node) node.dataset.queueLabel = it.label || queueLabel(it.pos);
         }
     }
-    onSummaryFinal(msg) {
+    onSummaryUpdate(msg) {
         const node = msg.id ? this.nodeById.get(msg.id) : null;
-        if (node) {
-            const body = node.querySelector('.bt-summary-body');
-            if (body) {
-                body.innerHTML = msg.html || '';
-                return;
-            }
-        }
-        if (!this.atTail()) return;
-        const nodes = this.container.querySelectorAll('.bt-summary-msg .bt-summary-body');
-        const tgt = nodes[nodes.length - 1];
-        if (tgt) tgt.innerHTML = msg.html || '';
+        if (!node) return;
+        node.dataset.status = msg.status || 'completed';
+        node.toggleAttribute('data-empty', !!msg.empty);
+        const head = node.querySelector('.bt-summary-head');
+        if (head) head.textContent = summaryHead(msg.status);
+        const body = node.querySelector('.bt-summary-body');
+        if (body) body.innerHTML = msg.html || '';
     }
     thoughtHTML(msg) {
         const summary = msg.summary || 'Show thinking';

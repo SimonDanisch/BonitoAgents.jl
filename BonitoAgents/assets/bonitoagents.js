@@ -402,8 +402,17 @@ export async function mountCode(el, lib) {
 // "Tools:" group (alphabetical), keyed `tool:<name>` from the wire `tool`
 // field (the ACP tool name, threaded through by tool_header_dict).
 const TYPE_LABELS = { user: 'User', agent: 'Agent', thought: 'Thoughts',
-                      plan: 'Todos', summary: 'Summaries' };
-const TYPE_ORDER  = ['user', 'agent', 'thought', 'plan', 'summary'];
+                      plan: 'Todos', summary: 'Summaries', note: 'Notes' };
+const TYPE_ORDER  = ['user', 'agent', 'thought', 'plan', 'summary', 'note'];
+// The line a compaction shows, by its status (`summary_update` changes it
+// while the compaction runs).
+const SUMMARY_HEADS = {
+    in_progress: 'Compacting the conversation…',
+    completed:   'Earlier conversation summarized',
+    failed:      'Compaction failed',
+    cancelled:   'Compaction cancelled',
+};
+const summaryHead = (status) => SUMMARY_HEADS[status] || SUMMARY_HEADS.completed;
 const filterKey = (msg) =>
     msg.type === 'tool' ? 'tool:' + (msg.tool || 'other') : msg.type;
 // Filter keys that start HIDDEN: their checkbox appears unchecked when the
@@ -473,8 +482,8 @@ class BonitoChat {
             before: this.rowsEnd, chunk: 40, window: 160, start: 'bottom', count: 0,
         }, {
             // Every msgs.request carries the block's epoch and the server
-            // echoes it on msgs.range: a reply for a block that is gone (or
-            // for history the server SPLICED since, msgs.reload) is dropped.
+            // echoes it on msgs.range: a reply for a block that is gone is
+            // dropped.
             request: (msg) => this.comm.notify({ type: 'msgs.request', ...msg }),
             makeRow: (idx, data) => this.makeRow(idx, data),
             adopt: (nodes) => this.adoptRows(nodes),
@@ -1215,7 +1224,6 @@ class BonitoChat {
                 this.setCancelling(msg.stopping);
                 return;
             case 'msgs.count':   return this.applyCount(msg.n);
-            case 'msgs.reload':  return this.onMsgsReload(msg.n);
             case 'turn_begin':   this.turnSeq = msg.seq; return;
             case 'commands':     this.slashCommands = msg.items || []; return;
             case 'lens.vocab':   this.lensVocab = msg.keys || []; return;
@@ -1254,7 +1262,7 @@ class BonitoChat {
             case 'user_chunk':   return this.appendUserChunk(msg.text);
             case 'user_unqueue': return this.unqueueUser(msg);
             case 'user_requeue': return this.requeueUser(msg);
-            case 'summary_final':return this.onSummaryFinal(msg);
+            case 'summary_update':return this.onSummaryUpdate(msg);
             case 'attach_error':
                 return this.showAttachError(msg.error || 'Attachment failed');
             // (formerly `send_ack` — JS now clears the input widget
@@ -1265,6 +1273,7 @@ class BonitoChat {
             case 'tool':
             case 'plan':
             case 'summary':
+            case 'note':
                 return this.appendNewMessage(msg);
         }
     }
@@ -1303,7 +1312,7 @@ class BonitoChat {
     // more at the end: fetched when the block reaches the end. A count that
     // SHRANK means the indices moved: start over.
     applyCount(n) {
-        if (n < this.block.count) { this.onMsgsReload(n); return; }
+        if (n < this.block.count) { this.startOver(n); return; }
         this.block.count = n;
         if (n === 0) { this.markReady(); this.updateRail(); return; }
         if (this.block.blockEmpty()) {
@@ -1313,12 +1322,9 @@ class BonitoChat {
         this.ensureWindow();
     }
 
-    // Full re-sync: the server SPLICED or rebuilt the history (a resumed
-    // session's reconcile inserted messages mid-store), so every index the
-    // block holds is invalid. Start over from the tail, pinned to the bottom:
-    // the newest messages are what a sync is for. A lens's matches are
-    // indices too, so its query runs again.
-    onMsgsReload(n) {
+    // Every index the block holds is invalid: start over from the tail, pinned
+    // to the bottom. A lens's matches are indices too, so its query runs again.
+    startOver(n) {
         this.block.count = n;
         this.block.seq = null;
         if (this.lensActive) this.runLens(this.lensQuery);
@@ -2101,7 +2107,7 @@ class BonitoChat {
             node.__btFinal = true;
             return;
         }
-        // Id mismatch: mirror `onSummaryFinal`'s DOM fallback so the
+        // Id mismatch: fall back to the DOM so the
         // authoritative final isn't silently dropped. Prefer a precise by-id
         // lookup (agent nodes carry `data-msg-id`); fall back to the last
         // agent bubble in the DOM, but only when the block ends at the newest
@@ -3145,18 +3151,36 @@ class BonitoChat {
                 break;
             }
             case 'summary': {
-                // Centered separator block for a `/compact` summary — NOT a
-                // user/agent bubble. Streaming case shows a tiny placeholder
-                // until `summary_final` lands; the persisted-replay case ships
-                // the html directly in `msg.html`.
+                // A context compaction: a centered separator line, NOT a
+                // user/agent bubble. The line says how the compaction went;
+                // the summary is long and rarely read, so it sits collapsed
+                // under it and opens on a click.
                 div.className = 'bt-summary-msg';
+                div.dataset.status = msg.status || 'completed';
+                div.toggleAttribute('data-empty', !!msg.empty);
+                const details = document.createElement('details');
+                details.className = 'bt-summary-details';
+                const head = document.createElement('summary');
+                head.className = 'bt-summary-head';
+                head.textContent = summaryHead(msg.status);
+                // Nothing to open without a summary (Codex sends none).
+                head.addEventListener('click', (e) => {
+                    if (div.hasAttribute('data-empty')) e.preventDefault();
+                });
                 const inner = document.createElement('div');
                 inner.className = 'bt-summary-body';
-                if (msg.streaming && !msg.html) {
-                    inner.textContent = 'Session continued — summary loading…';
-                } else {
-                    inner.innerHTML = msg.html || '';
-                }
+                inner.innerHTML = msg.html || '';
+                details.append(head, inner);
+                div.appendChild(details);
+                break;
+            }
+            case 'note': {
+                // A short note from BonitoAgents itself ("Added 3 messages
+                // from work …"): the same separator, always readable.
+                div.className = 'bt-summary-msg bt-summary-note';
+                const inner = document.createElement('div');
+                inner.className = 'bt-summary-body';
+                inner.innerHTML = msg.html || '';
                 div.appendChild(inner);
                 break;
             }
@@ -3198,22 +3222,19 @@ class BonitoChat {
         }
     }
 
-    onSummaryFinal(msg) {
+    onSummaryUpdate(msg) {
         // By id through the node cache — a DOM-only lookup missed summaries
         // the virtual scroll currently holds detached, leaving the cached
-        // node on "summary loading…" forever.
+        // node on its first state forever. A row the block doesn't hold
+        // arrives in its current state when the reader gets there.
         const node = msg.id ? this.nodeById.get(msg.id) : null;
-        if (node) {
-            const body = node.querySelector('.bt-summary-body');
-            if (body) { body.innerHTML = msg.html || ''; return; }
-        }
-        // Fallback (id-less event from an older server): last summary node
-        // in the DOM, when the block ends at the newest message (else the
-        // last one in the page is an old one).
-        if (!this.atTail()) return;
-        const nodes = this.container.querySelectorAll('.bt-summary-msg .bt-summary-body');
-        const tgt = nodes[nodes.length - 1];
-        if (tgt) tgt.innerHTML = msg.html || '';
+        if (!node) return;
+        node.dataset.status = msg.status || 'completed';
+        node.toggleAttribute('data-empty', !!msg.empty);
+        const head = node.querySelector('.bt-summary-head');
+        if (head) head.textContent = summaryHead(msg.status);
+        const body = node.querySelector('.bt-summary-body');
+        if (body) body.innerHTML = msg.html || '';
     }
 
     thoughtHTML(msg) {

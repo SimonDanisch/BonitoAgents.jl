@@ -143,7 +143,10 @@ message_row(msg::UserMsg) = MessageRow("user", msg.text)
 message_row(msg::AgentMsg) = isempty(msg.text) ? nothing : MessageRow("agent", msg.text)
 message_row(msg::ThoughtMsg) =
     isempty(strip(msg.text)) ? nothing : MessageRow("thought", msg.text; ref = msg.id)
-message_row(msg::SummaryMsg) = isempty(strip(msg.text)) ? nothing : MessageRow("summary", msg.text)
+# Only a compaction that went through is history; a failed or cancelled one
+# changed nothing.
+message_row(msg::SummaryMsg) = msg.status == "completed" ? MessageRow("summary", msg.text) : nothing
+message_row(msg::NoteMsg) = MessageRow("note", msg.text)
 message_row(msg::TodoListMsg) = MessageRow("plan",
     join(("[$(e.status == "completed" ? "x" : " ")] $(e.content)" for e in msg.entries), '\n'))
 function message_row(msg::ToolMsg)
@@ -159,26 +162,6 @@ function append_block(session::ChatSession, msg::ChatMsg)
     row === nothing || append_message!(session.history, row)
     return nothing
 end
-
-"""
-    rewrite_history(session, msgs)
-
-Replace the WHOLE transcript by `msgs`, in one transaction. Used by
-`reconcile_replay!` when a resumed session's replay has to be SPLICED into the
-middle of the stored history (adopted messages land before the user's
-still-unsent bubbles), which an append can't express.
-"""
-rewrite_history(session::ChatSession, msgs::AbstractVector) =
-    replace_messages!(session.history, MessageRow[r for r in map(message_row, msgs) if r !== nothing])
-
-"""
-    backup_history!(session) -> Int
-
-Keep the current transcript as the chat's backup (in place of an older one),
-right before the fully-diverged reconcile path rebuilds the visible history from
-the live session's replay. Returns how many messages it kept.
-"""
-backup_history!(session::ChatSession) = backup_messages!(session.history)
 
 """
     load_history(history) -> Vector{ChatMsg}
@@ -200,9 +183,9 @@ history_msg(::Val{:agent}, row::MessageRow, ::ChatHistory, n::Int) = AgentMsg(st
 # A thought keeps its id, so the lazy `thought.render` round-trip still finds it.
 history_msg(::Val{:thought}, row::MessageRow, ::ChatHistory, n::Int) =
     isempty(strip(row.text)) ? nothing : ThoughtMsg(row.ref, row.text)
-# A `/compact` boundary: a centered separator, not a user bubble.
-history_msg(::Val{:summary}, row::MessageRow, ::ChatHistory, n::Int) =
-    isempty(strip(row.text)) ? nothing : SummaryMsg(row.text)
+# A compaction: a centered separator line, not a user bubble.
+history_msg(::Val{:summary}, row::MessageRow, ::ChatHistory, n::Int) = SummaryMsg(row.text)
+history_msg(::Val{:note}, row::MessageRow, ::ChatHistory, n::Int) = NoteMsg(row.text)
 function history_msg(::Val{:plan}, row::MessageRow, ::ChatHistory, n::Int)
     entries = PlanEntry[]
     for line in split(row.text, '\n')

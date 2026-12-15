@@ -1,16 +1,16 @@
 # ── A history replay, cut to its tail ─────────────────────────────────────────
-# When a chat resumes, its agent replays the whole session (`session/load`), and
-# the server uses that only to find messages its own record of the chat is
-# missing. On a slow uplink the replay saturated the worker's one connection to
-# the server: a laptop's 3591 messages with images (11-27) held up every other
-# request for over ten minutes, and the chat sat "busy" with no session.
+# When a chat resumes, its agent replays the whole session (`session/load`). A
+# chat that has its own history uses none of it. On a slow uplink the replay
+# saturated the worker's one connection to the server: a laptop's 3591 messages
+# with images (11-27) held up every other request for over ten minutes, and the
+# chat sat "busy" with no session.
 #
 # The replay reaches the worker over the agent's stdout, which costs nothing;
 # only the hop to the server does. So when the server asks for a tail
 # (`_meta["bonito/replayTail"] = N` on its `session/load`), the worker keeps the
-# last N messages of the replay, sends those, then the load's answer. The
-# server's reconciler anchors on its own newest messages inside the tail, and
-# loads the whole replay when they are not in it.
+# last N messages of the replay, sends those, then the load's answer. The server
+# asks for one message when it uses none, and for the whole replay when it does
+# (a chat without history, "Sync with outside work").
 #
 # Every agent replays the same way, as ACP `session/update`s, so this knows
 # nothing about any agent's own files. Updates that are not part of a message

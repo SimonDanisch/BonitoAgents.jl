@@ -37,7 +37,7 @@ function import_chat_dir!(h::ChatHistory, dir::AbstractString)
     @lock h.db.lock SQLite.transaction(h.db.db) do
         exec!(h.db.db, "INSERT INTO chats (id, session_id, cwd, created) VALUES (?, ?, ?, ?)",
               (h.chat, meta.session_id, meta.cwd, meta.created))
-        stmt = DBInterface.prepare(h.db.db, insert_message_sql("messages"))
+        stmt = DBInterface.prepare(h.db.db, INSERT_MESSAGE_SQL)
         foreach(((ts, row),) -> exec!(stmt, message_args(h.chat, ts, row)), stamped)
         DBInterface.close!(stmt)
         stmt = DBInterface.prepare(h.db.db, "INSERT INTO tools (chat, id, part, body) VALUES (?, ?, ?, ?)")
@@ -110,7 +110,11 @@ end
 
 chat_md_row(::Val{:user}, title, body) = MessageRow("user", body)
 chat_md_row(::Val{:assistant}, title, body) = MessageRow("agent", body)
-chat_md_row(::Val{:summary}, title, body) = MessageRow("summary", body)
+# `chat.md` wrote two things as `summary` blocks: a compaction's summary, and
+# our own note that a resume rebuilt the history. Nothing but our note's fixed
+# wording tells them apart in the old files.
+chat_md_row(::Val{:summary}, title, body) =
+    MessageRow(startswith(body, "History reloaded from the live session") ? "note" : "summary", body)
 chat_md_row(::Val{:plan}, title, body) = MessageRow("plan", body)
 chat_md_row(::Val{:thought}, title, body) = MessageRow("thought", body; ref = title)
 # The title is "kind · status · id · key" (chats from before the key have three

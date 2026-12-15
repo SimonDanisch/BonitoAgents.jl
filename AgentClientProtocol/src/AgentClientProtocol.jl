@@ -21,6 +21,7 @@ export ConnectionClosed
 export Turn, PromptTurn, AgentTurn, TurnStarted, open_turns, all_turns, isover, wait_over, isreplied, wait_replied
 public wait_closed
 export SessionUpdate, AgentMessageChunk, UserMessageChunk, AgentThoughtChunk
+export CompactionUpdateNotif, CompactionSummaryChunk, Compaction
 export ToolCallNotif, ToolCallUpdateNotif, PlanUpdate, UnknownUpdate
 # Subagent visibility: the tagged wire wrapper + the distilled activity events
 # an owner builds from its addressed updates (see `Connection.on_owner_update`).

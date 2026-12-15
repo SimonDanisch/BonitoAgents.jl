@@ -211,7 +211,13 @@ ended · Reconnect** chip appears next to the title.
   Codex's usage limit, counts as a failed turn and shows as a **Provider error**
   notice. A turn that only compacts the conversation does not count as work.
 - **Compact** (⋯ menu) asks the agent to summarize the conversation so far into
-  a fresh context, after which the transcript reconciles cleanly.
+  a fresh context. The chat keeps every message; the summary shows as one
+  collapsed line.
+- **Sync with outside work** (⋯ menu) is for a session that was continued
+  outside BonitoAgents (in the agent's own app, or on another server). It
+  restarts the session and adds what the agent has after this chat's newest
+  messages, under a note that says so. It only adds: the chat keeps its own
+  record and never takes the agent's in its place.
 - **Continue on** (⋯ menu) opens a new chat on another worker with the project's
   files and the agent's memory; this chat stays as it is. See the workers page.
 - **Background tasks** (long test runs, builds) stay pinned to the taskbar

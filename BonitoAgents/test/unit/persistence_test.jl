@@ -71,7 +71,9 @@ end
         loaded = roundtrip([
             BA.AgentMsg("a1", ""),
             BA.ThoughtMsg("t1", "  \n "),
-            BA.SummaryMsg(""),
+            # Only a finished compaction is part of the conversation.
+            BA.SummaryMsg("s1", "", "", "in_progress", nothing),
+            BA.SummaryMsg("s2", "the summary did not fit", "", "failed", nothing),
             # A tool that has not finished gets its row when it does.
             BA.GenericToolMsg(BA.Message("t1", "execute", "", "ls", "in_progress", "", 0.0, 0.0, nothing)),
             BA.ThoughtMsg("t2", "considering"),
@@ -133,9 +135,21 @@ end
             BA.GenericToolMsg(BA.Message("t1", "execute", "", "ls", "completed", "ok", 0.0, 0.0, nothing)),
             BA.AgentMsg("a1", "## Result\n\nAll done."),
             BA.SummaryMsg("compacted"),
+            BA.NoteMsg("History reloaded from the live session"),
         ])
-        @test map(typeof, loaded) == [BA.UserMsg, BA.GenericToolMsg, BA.AgentMsg, BA.SummaryMsg]
+        @test map(typeof, loaded) == [BA.UserMsg, BA.GenericToolMsg, BA.AgentMsg, BA.SummaryMsg, BA.NoteMsg]
         @test loaded[3].text == "## Result\n\nAll done."
+        @test loaded[4].text == "compacted"
+        @test loaded[5].text == "History reloaded from the live session"
+    end
+
+    @testset "a compaction without summary text keeps its place" begin
+        # The replay carries every compaction; the stored one is what it
+        # matches against, so it stays even when no summary arrived.
+        s = only(roundtrip([BA.SummaryMsg("")]))
+        @test s isa BA.SummaryMsg
+        @test s.text == ""
+        @test s.status == "completed"
     end
 end
 
@@ -160,13 +174,7 @@ end
         @test BA.message_version(h)[1] == 2
         @test BA.last_activity(h) isa Float64
 
-        # A diverged reconcile keeps the old transcript as the backup, then
-        # rewrites the history whole.
-        @test BA.backup_history!(s) == 2
-        BA.rewrite_history(s, BA.ChatMsg[BA.SummaryMsg("reloaded"), BA.UserMsg("replayed")])
-        @test map(m -> m.text, BA.load_history(h)) == ["reloaded", "replayed"]
-        @test [r.text for r in BA.message_rows(h, "messages_backup")] == ["first", "answer"]
-        @test BA.first_user_text(h) == "replayed"
+        @test map(m -> m.text, BA.load_history(h)) == ["first", "answer"]
         @test only(BA.load_history(BA.ChatHistory(db, "c2"))).text == "other chat"
 
         # Tool bodies: the call's part and an eval run's part, replaced in place.
@@ -241,6 +249,9 @@ end
             !!! summary "2026-11-01T10:01:00"
                 compacted
 
+            !!! summary "2026-11-01T10:02:00"
+                History reloaded from the live session, the stored transcript did not match.
+
             """)
         write(joinpath(chat_dir, "tools", "tool-1.json"),
               """{"content":[{"type":"content","content":{"type":"text","text":"a\\nb"}}],"rawInput":{"command":"ls -la"}}""")
@@ -254,7 +265,7 @@ end
 
         db = BA.ServerDB(joinpath(state_dir, "bonitoagents.sqlite"))
         counts = @test_logs (:warn, r"not JSON") match_mode = :any BA.import_chat_dirs!(db, joinpath(state_dir, "chats"))
-        @test counts == (chats = 1, messages = 7, tools = 2, frames = 1)
+        @test counts == (chats = 1, messages = 8, tools = 2, frames = 1)
 
         h = BA.ChatHistory(db, "old1")
         s = BA.load_session(h, "/proj")
@@ -262,7 +273,7 @@ end
         @test s.created == DateTime(2026, 11, 1, 10, 0, 0, 500)
         msgs = BA.load_history(s)
         @test map(typeof, msgs) == [BA.UserMsg, BA.ThoughtMsg, BA.GenericToolMsg, BA.ReadToolMsg,
-                                    BA.AgentMsg, BA.TodoListMsg, BA.SummaryMsg]
+                                    BA.AgentMsg, BA.TodoListMsg, BA.SummaryMsg, BA.NoteMsg]
         @test msgs[1].text == "find the jail work"
         @test msgs[2].id == "th-1"
         @test BA.tool_title(msgs[3]) == "ls -la"
@@ -271,6 +282,9 @@ end
         @test BA.tool_id(msgs[4]) == "tool-2"            # the three-part title from before the key
         @test msgs[5].text == "## Found\n\nIt is on Bosgame."
         @test [(e.content, e.status) for e in msgs[6].entries] == [("look", "completed"), ("merge", "pending")]
+        # Old chat.md wrote the reload note as a summary block too.
+        @test msgs[7].text == "compacted"
+        @test startswith(msgs[8].text, "History reloaded")
         @test BA.stored_raw_input(h, "tool-1")["command"] == "ls -la"
         @test BA.tool_body(h, "tool-1"; part = "run")["content"] == Any[]
         # Blocks keep their own times; the ones without one take the time before.
@@ -283,7 +297,7 @@ end
         # and the files stay for the version before.
         BA.append_block(s, BA.UserMsg("new message"))
         @test BA.import_chat_dirs!(db, joinpath(state_dir, "chats")) == (chats = 0, messages = 0, tools = 0, frames = 0)
-        @test length(BA.load_history(h)) == 8
+        @test length(BA.load_history(h)) == 9
         @test isfile(joinpath(chat_dir, "chat.md"))
         close(db)
 

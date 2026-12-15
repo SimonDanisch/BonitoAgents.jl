@@ -9,7 +9,6 @@
 #   messages         what the chat shows, in order: user, agent, thought, tool,
 #                    plan and summary messages. A reload rebuilds the chat from it.
 #   messages_fts     full-text index over the messages' titles and text
-#   messages_backup  the transcript the last diverged reconcile replaced
 #   tools            a tool call's body (part `call`: content, arguments,
 #                    response) and an eval run's final content (part `run`)
 #   frames           every ACP frame in both directions, verbatim
@@ -110,8 +109,6 @@ function create_schema!(db::SQLite.DB)
                 created TEXT NOT NULL)""",
             "CREATE TABLE messages (id INTEGER PRIMARY KEY, $message_columns)",
             "CREATE INDEX messages_chat ON messages(chat, id)",
-            "CREATE TABLE messages_backup (id INTEGER PRIMARY KEY, $message_columns)",
-            "CREATE INDEX messages_backup_chat ON messages_backup(chat, id)",
             """CREATE VIRTUAL TABLE messages_fts USING fts5(
                 title, text, content = 'messages', content_rowid = 'id')""",
             """CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
@@ -182,7 +179,7 @@ function forget_chat!(h::ChatHistory)
     @lock h.db.lock begin
         filter!(f -> f.chat != h.chat, h.db.frames)
         SQLite.transaction(h.db.db) do
-            for table in ("messages", "messages_backup", "tools", "frames")
+            for table in ("messages", "tools", "frames")
                 exec!(h.db.db, "DELETE FROM $table WHERE chat = ?", (h.chat,))
             end
             exec!(h.db.db, "DELETE FROM chats WHERE id = ?", (h.chat,))
@@ -215,16 +212,15 @@ MessageRow(kind::AbstractString, text::AbstractString; ref::AbstractString = "",
            tool_status::AbstractString = "", tool_key::AbstractString = "") =
     MessageRow(kind, ref, title, text, tool_kind, tool_status, tool_key)
 
-# `messages` and `messages_backup` share their columns.
-insert_message_sql(table::AbstractString) =
-    "INSERT INTO $table (chat, ts, kind, ref, title, text, tool_kind, tool_status, tool_key) " *
+const INSERT_MESSAGE_SQL =
+    "INSERT INTO messages (chat, ts, kind, ref, title, text, tool_kind, tool_status, tool_key) " *
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
 message_args(chat::AbstractString, ts::AbstractString, r::MessageRow) =
     (chat, ts, r.kind, r.ref, r.title, r.text, r.tool_kind, r.tool_status, r.tool_key)
 
 function append_message!(h::ChatHistory, row::MessageRow; ts::AbstractString = history_time())
-    @lock h.db.lock exec!(h.db.db, insert_message_sql("messages"), message_args(h.chat, ts, row))
+    @lock h.db.lock exec!(h.db.db, INSERT_MESSAGE_SQL, message_args(h.chat, ts, row))
     return nothing
 end
 
@@ -233,39 +229,11 @@ end
 
 The chat's transcript, in order.
 """
-message_rows(h::ChatHistory) = message_rows(h, "messages")
-
-function message_rows(h::ChatHistory, table::AbstractString)
+function message_rows(h::ChatHistory)
     @lock h.db.lock query(h.db.db,
-        "SELECT kind, ref, title, text, tool_kind, tool_status, tool_key FROM $table " *
+        "SELECT kind, ref, title, text, tool_kind, tool_status, tool_key FROM messages " *
         "WHERE chat = ? ORDER BY id", (h.chat,)) do r
         MessageRow(r.kind, r.ref, r.title, r.text, r.tool_kind, r.tool_status, r.tool_key)
-    end
-end
-
-# The whole transcript replaced by `rows`, in one transaction.
-function replace_messages!(h::ChatHistory, rows::AbstractVector{MessageRow};
-                           ts::AbstractString = history_time())
-    @lock h.db.lock SQLite.transaction(h.db.db) do
-        exec!(h.db.db, "DELETE FROM messages WHERE chat = ?", (h.chat,))
-        stmt = DBInterface.prepare(h.db.db, insert_message_sql("messages"))
-        foreach(r -> exec!(stmt, message_args(h.chat, ts, r)), rows)
-        DBInterface.close!(stmt)
-    end
-    return nothing
-end
-
-# Keep the transcript as it is now in `messages_backup`, in place of an older
-# backup. Returns how many messages it kept.
-function backup_messages!(h::ChatHistory)
-    @lock h.db.lock SQLite.transaction(h.db.db) do
-        exec!(h.db.db, "DELETE FROM messages_backup WHERE chat = ?", (h.chat,))
-        exec!(h.db.db,
-            """INSERT INTO messages_backup (chat, ts, kind, ref, title, text, tool_kind, tool_status, tool_key)
-               SELECT chat, ts, kind, ref, title, text, tool_kind, tool_status, tool_key
-               FROM messages WHERE chat = ? ORDER BY id""", (h.chat,))
-        only(query(r -> Int(r.n), h.db.db,
-                   "SELECT count(*) AS n FROM messages_backup WHERE chat = ?", (h.chat,)))
     end
 end
 
