@@ -9,6 +9,20 @@ pieces fit together.
 
 ### Added
 
+- Agents can search and read what chats said and did with `bt_history`:
+  full-text search over every message, tool call and compaction summary, the
+  messages around a hit, verbatim, and read-only SQL over the same chats. A chat
+  reads its own history, including what came before a compaction. With **Search
+  other chats** in its ⋯ menu it also reads your other chats, and those marked
+  **Private history** stay out.
+- Rules for agents at three levels: the server's (Settings, admins), your own
+  for all your chats (Settings), and a project folder's for every chat in a
+  folder of that name on any worker (the chat's ⋯ → Rules). Each package the
+  project develops in `dev/` brings its own `AGENTS.md` (else `CLAUDE.md`), read
+  from the worker when a session starts. ⋯ → Rules also shows exactly what the
+  chat's agent is told. When you state a rule, the agent can propose it with
+  `bt_rules`; it is kept only when you accept it on the card.
+
 - The sidebar has a search box: it finds chats by title (or folder), the open
   ones first, then every other one, the most recently used first: closed chats,
   chats never used, and the sessions the workers' scans found. A result opens
@@ -43,9 +57,27 @@ pieces fit together.
 - On a phone or touch screen the taskbar can be hidden: its capsule counts the
   tasks ("3 tasks"), and a tap hides every row or shows them again. The browser
   remembers it.
+- The server keeps every chat's history and the agents' rules in one database,
+  `<state dir>/bonitoagents.sqlite`: the transcript, the tool calls' bodies, the
+  raw agent traffic and the rules. They used to be files: each chat's `chat.md`,
+  `tools/` and `acp.jsonl`, and the server's `AGENTS.md`. The first start of this
+  version imports those once and leaves the files in place, so an older version
+  still finds them. Deleting a chat deletes its history too.
 
 ### Fixed
 
+- A chat no longer replaces its transcript with the agent's own record when it
+  resumes. Whenever the two did not line up (after a compaction, a restart, a
+  reload of only the last 200 messages), the old version rebuilt the chat from
+  the agent's record under a "History reloaded" note. That record was often much
+  shorter, and the older messages disappeared from the chat.
+  A chat now keeps its own record. Work done on a session outside BonitoAgents
+  comes in with **Sync with outside work** in the chat's ⋯ menu, which only
+  adds messages.
+- A compaction shows as one collapsed line ("Earlier conversation summarized")
+  instead of the whole summary, and the user message after it is a message of
+  its own again: Claude reported the summary as user text, and the next prompt
+  ran into it.
 - A Claude chat was busy as soon as it was opened or its session restarted, when
   Claude Code connects Remote Control at startup (`remoteControlAtStartup` in
   its settings): Stop did not end it, only Force stop did. claude-agent-acp 0.113

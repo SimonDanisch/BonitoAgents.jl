@@ -77,9 +77,6 @@ mutable struct WorkerAgent <: AgentProvider
     # From the agent's own `initialize` handshake: can it session/load? Gates
     # whether we persist its session id.
     loads_sessions     :: Bool
-    # Whether `replay` is only the tail of the session's history: the worker cut
-    # it (`start!`'s `replay_tail`, BonitoWorker's replay_tail.jl).
-    replay_cut         :: Bool
 end
 
 # Default provider is ClaudeCode, overridable via `BT_DEFAULT_PROVIDER` — set by
@@ -112,14 +109,11 @@ WorkerAgent(state::ServerState, worker_id::AbstractString, worker_path::Abstract
     WorkerAgent(state, String(worker_id), String(worker_path), String(project_id),
                 collect(ACP.MCPServer, mcp), resume_session_id, provider, handler,
                 Ref{Any}(nothing), nothing, ACP.Message[], ReentrantLock(), false,
-                false,   # loads_sessions: set by the handshake in start!
-                false)   # replay_cut: set by start!
+                false)   # loads_sessions: set by the handshake in start!
 
 # The agent the worker sees as its cwd is the worker-side path.
 agent_cwd(a::WorkerAgent) = a.worker_path
 replay(a::WorkerAgent)    = a.replay
-replay_cut(::AgentProvider) = false
-replay_cut(a::WorkerAgent)  = a.replay_cut
 client(a::WorkerAgent)    = a.client
 Base.isopen(a::WorkerAgent) = a.client !== nothing && isopen(a.client)
 provider_name(a::WorkerAgent) = provider_name(a.provider)
@@ -170,12 +164,21 @@ function start!(a::WorkerAgent; on_frame::Union{Function,Nothing} = nothing, rep
     # appeared, because a restart re-`start!`s the SAME agent object and so
     # respawned the MCP with the environment the chat had at its FIRST bring-up.
     # No number of restarts could fix that; only closing and reopening the chat.
-    mcp_list = mcp_list_payload(refresh_injected_env(a.mcp, a.state, project_id))
+    #
+    # The instructions are composed ONCE per bring-up: they ask the worker for
+    # the rule files (rules.jl). Claude gets them as its system prompt, every
+    # other agent in the MCP briefing; never both (`instructions_as_system_prompt`).
+    p = get(a.state.projects[], project_id, nothing)
+    files = p === nothing ? WorkerRules() : worker_rules(a.state, p)
+    p === nothing || import_home_rules!(a.state, p, files)
+    instructions = agents_prompt_appendix(a.state, project_id; files)
+    mcp_list = mcp_list_payload(refresh_injected_env(a.mcp, a.state, project_id, instructions;
+                                                     system_prompt = instructions_as_system_prompt(a.provider)))
 
     pname = provider_name(a)
-    # Claude's: the BUILT-IN house rules + the user's editable AGENTS.md as a
-    # system-prompt append, and its session options (`session_meta`).
-    prompt_meta = session_meta(a.provider, a.state, project_id)
+    # Claude's: the instructions as its system prompt, and its session options
+    # (`session_meta`).
+    prompt_meta = session_meta(a.provider, instructions)
 
     # The worker spawns the agent when the channel opens and answers once it
     # runs; a spawn failure comes back as the reason. The transport shares the
@@ -208,7 +211,6 @@ function start!(a::WorkerAgent; on_frame::Union{Function,Nothing} = nothing, rep
     new_session() = ACP.send_request(conn, "session/new",
         merge(Dict{String,Any}("cwd" => a.worker_path, "mcpServers" => mcp_list), prompt_meta))
 
-    a.replay_cut = false
     session_id, msgs, result = if a.resume_session_id !== nothing
         @info "ACP: resuming session" cwd=a.worker_path resume=a.resume_session_id
         load_params = merge(Dict(
@@ -221,7 +223,6 @@ function start!(a::WorkerAgent; on_frame::Union{Function,Nothing} = nothing, rep
             meta = copy(get(prompt_meta, "_meta", Dict{String,Any}()))
             meta["bonito/replayTail"] = replay_tail
             load_params["_meta"] = meta
-            a.replay_cut = true
         end
         # A stored id the agent can't load any more (rotated, pruned, or written
         # by a different agent) must open a fresh session, not kill the chat.
@@ -234,7 +235,6 @@ function start!(a::WorkerAgent; on_frame::Union{Function,Nothing} = nothing, rep
             e isa InterruptException && rethrow()
             @warn "ACP: session/load failed, starting a fresh session" exception=e cwd=a.worker_path resume=a.resume_session_id
             a.resume_session_id = nothing
-            a.replay_cut = false
             fresh = new_session()
             fresh["sessionId"], ACP.Message[], fresh
         end
@@ -279,7 +279,6 @@ function stop!(a::WorkerAgent; permanent::Bool = false)
         a.client === nothing || close(a.client)
         a.client = nothing
         a.replay = ACP.Message[]
-        a.replay_cut = false
         a.ws[] = nothing
     end
     return a

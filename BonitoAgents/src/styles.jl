@@ -1507,6 +1507,12 @@ const ChatStyles = Bonito.Styles(
     # (the home has room, unlike the single-line chat header).
     CSS(".bt-defaults-bar",
         "flex-wrap" => "wrap"),
+    # One row per agent: its name, then its pills.
+    CSS(".bt-defaults-rows",
+        "display" => "flex", "flex-direction" => "column", "gap" => "6px"),
+    CSS(".bt-defaults-agent",
+        "font-size" => "var(--bw-font-size-ui)", "color" => "var(--bw-text-muted)",
+        "min-width" => "7em", "user-select" => "none"),
 
     # ── Home "Debug BonitoAgents" control ────────────────────────────────────
     # The worker picker and its button on one row; the picker borrows the
@@ -2920,25 +2926,44 @@ const ChatStyles = Bonito.Styles(
         "font-weight" => "600"),
 
     # ── Compact-summary separator ────────────────────────────────────────────
-    # `/compact` boundary — rendered as a centered, muted, narrower block with
-    # subtle horizontal rules on each side so it visually reads "session
-    # continued here." Not a bubble: no alignment, no border, no shadow.
+    # `/compact` boundary — a centered, muted line between horizontal rules
+    # that reads "session continued here." Not a bubble: no alignment, no
+    # border, no shadow. The summary text is collapsed under it (`<details>`)
+    # and reads as normal left-aligned text when opened. A short notice in the
+    # same place ("Added 3 messages from work …", `.bt-summary-note`) is shown
+    # centered.
     CSS(".bt-summary-msg",
         "align-self" => "center",
-        "max-width" => "min(80%, 720px)",
+        "width" => "min(80%, 720px)",
         "margin" => "8px 0",
-        "padding" => "10px 18px",
-        "text-align" => "center",
+        "padding" => "4px 18px",
         "color" => "var(--bw-text-muted)",
         "font-size" => "var(--bw-font-size-ui)",
-        "font-style" => "italic",
         "border-top" => "1px solid var(--bw-border)",
         "border-bottom" => "1px solid var(--bw-border)"),
+    CSS(".bt-summary-head",
+        "padding" => "4px 0",
+        "cursor" => "pointer",
+        "list-style" => "none",
+        "font-style" => "italic",
+        "display" => "flex", "justify-content" => "center",
+        "align-items" => "center", "gap" => "6px"),
+    CSS(".bt-summary-head::-webkit-details-marker", "display" => "none"),
+    CSS(".bt-summary-head::before",
+        "content" => "\"▸\"",
+        "color" => "var(--bw-text-faint)",
+        "transition" => "transform 120ms"),
+    CSS("details[open] > .bt-summary-head::before",
+        "transform" => "rotate(90deg)"),
+    # No summary to open (Codex sends none; a running one has none yet).
+    CSS(".bt-summary-msg[data-empty] .bt-summary-head", "cursor" => "default"),
+    CSS(".bt-summary-msg[data-empty] .bt-summary-head::before", "display" => "none"),
+    CSS(".bt-summary-msg[data-empty] .bt-summary-body", "display" => "none"),
     CSS(".bt-summary-msg .bt-summary-body",
         "display" => "block",
-        # Tighten the markdown render so the centered block reads like a
-        # caption, not a wall of body text.
+        "padding" => "6px 0 8px",
         "line-height" => "1.5"),
+    CSS(".bt-summary-note", "text-align" => "center", "font-style" => "italic"),
     CSS(".bt-summary-msg .bt-summary-body > *:first-child", "margin-top" => "0"),
     CSS(".bt-summary-msg .bt-summary-body > *:last-child",  "margin-bottom" => "0"),
 
@@ -3593,7 +3618,7 @@ const ChatStyles = Bonito.Styles(
         CSS(".bt-user-msg, .bt-agent-msg", "max-width" => "88%"),
         CSS(".bt-tool-msg",                "max-width" => "100%"),
         CSS(".bt-plan-msg",                "max-width" => "100%"),
-        CSS(".bt-summary-msg",             "max-width" => "92%"),
+        CSS(".bt-summary-msg",             "width" => "92%"),
         # Hide the cwd path in the header — not enough room
         CSS(".bt-header-cwd", "display" => "none"),
         # Title takes the available horizontal space and ellipsizes; the

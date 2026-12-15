@@ -6,7 +6,7 @@
 #     anything that isn't a bare, known-extension filename inside the
 #     project's `.bt-attachments/` dir.
 #   • `msg_to_dict(::UserMsg)` — the wire dict carries `attachments` + the
-#     STRIPPED text, while `m.text` (agent prompt / chat.md form) is untouched.
+#     STRIPPED text, while `m.text` (agent prompt / stored form) is untouched.
 @testitem "unit:attachment_route" tags = [:unit] begin
     import BonitoAgents
     const BT = BonitoAgents
@@ -135,9 +135,8 @@
         state.projects[][pid] = BT.ProjectInfo(pid, "AttBoot", "w1", cwd, cwd,
                                                BT.now(BT.UTC))
         # Persist the chat BEFORE any model exists (what a past session left).
-        chat_dir = BT.chat_storage_dir(state, pid, cwd)
-        sess = BT.load_session(chat_dir, cwd)
-        BT.append_user(sess, BT.UserMsg(
+        sess = BT.load_session(BT.ChatHistory(state.db, pid), cwd)
+        BT.append_block(sess, BT.UserMsg(
             "look at this\n\n[attached files in this message]\n  - .bt-attachments/2026-01-01_000000_boot0001.png"))
         att = joinpath(cwd, BT.ATTACHMENT_DIR_NAME)
         mkpath(att)

@@ -242,6 +242,12 @@ mutable struct ProjectInfo
     # Independent, explicit opt-in to sending AND receiving peer messages.
     # Dev mode never grants this capability. Checked live, including dispatch.
     chat_messaging::Bool
+    # May this chat's agent search the history of the owner's OTHER chats with
+    # `bt_history`? Off by default; its own history it may always read. Switched
+    # in the ⋯ menu, checked by the server on every call (history_search.jl).
+    history_search::Bool
+    # Never shown to other chats' `bt_history`, whatever their switch says.
+    history_private::Bool
     # The app this chat belongs to (`app_id` of one of `ServerState.apps`), or ""
     # for an ordinary chat. An app chat's pane is what the app renders
     # (`chat_pane`), and its agent gets the app's own tools. Persisted, and never
@@ -273,6 +279,8 @@ ProjectInfo(id, name, worker_id, server_path, worker_path, created) =
                 false,                   # dev_mode
                 false,                   # remote_eval
                 false,                   # chat_messaging
+                false,                   # history_search
+                false,                   # history_private
                 "",                      # app
                 "",                      # app_key
                 ProjectFileIndex())      # file_index
@@ -518,6 +526,10 @@ mutable struct ServerState
     # Disk paths (immutable after construction)
     state_dir   :: String
     working_dir :: String
+    # The server's database (history_db.jl), `state_dir/bonitoagents.sqlite`:
+    # every chat's transcript, tool bodies and ACP frames, and the agents' rules.
+    # One per server, shared by every session view.
+    db :: ServerDB
     # Who may connect, and how the server learns who they are (identity.jl).
     auth :: AuthMode
     # Signs the file URLs the UI hands the browser (`worker_file_url`).
@@ -678,14 +690,16 @@ mutable struct ServerState
     # binding past the cap closes the oldest idle session (reaps its agent; lazy
     # ACP re-binds it from disk history on the next turn). Bounds agent processes.
     bound_lru          :: Vector{String}
-    # Server-wide default session config (model/mode/effort) set from the home
-    # "Defaults" control; overlaid UNDER each project's `desired_config` (per-chat
+    # Server-wide default session config (model/mode/effort) per agent, set from
+    # the home "Session defaults" control: provider name → option id → value.
+    # Per agent, because the values are the agent's own: a Claude model means
+    # nothing to Codex. Overlaid UNDER each project's `desired_config` (per-chat
     # picks win). Persisted to settings.json. Observable so open home views react.
-    default_session_config :: Observable{Dict{String,String}}
-    # The last non-empty `ConfigOption`s any of this server's sessions reported,
-    # so the home Defaults selects have real (agent-reported) choice lists even
-    # before a chat is open. Empty until the first session reports.
-    last_config_options :: Observable{Vector{Any}}
+    default_session_config :: Observable{Dict{String,Dict{String,String}}}
+    # The last non-empty `ConfigOption`s each agent's sessions reported (provider
+    # name → options), so the home defaults have real choice lists even before
+    # a chat is open. Empty until the first session reports.
+    last_config_options :: Observable{Dict{String,Vector{Any}}}
 
     # Behind the proxy: the credentials workers connect with (name =>
     # WorkerCredential) and the accounts people log in with (name => Account),
@@ -748,6 +762,9 @@ function record_owner(s::ServerState, d::AbstractDict)
     return isempty(o) ? default_owner(s.auth) : o
 end
 
+"The owner a chat belongs to: its own, or the default owner for chats saved without one."
+chat_owner(s::ServerState, p) = isempty(p.owner) ? default_owner(s.auth) : p.owner
+
 "Who acts through `s`: its session's user, or the default owner for server-side work."
 acting_owner(s::ServerState) = s.user === nothing ? default_owner(s.auth) : s.user.name
 
@@ -769,9 +786,12 @@ function ServerState(; state_dir::String,
                        scan_on_connect::Bool = true,
                        apps = BUILTIN_APPS)
     mkpath(working_dir)
+    db = ServerDB(joinpath(state_dir, "bonitoagents.sqlite"))
+    import_chat_dirs!(db, joinpath(state_dir, "chats"))
+    import_agents_md!(db, state_dir)
     s = ServerState(
         ReentrantLock(),
-        state_dir, working_dir,
+        state_dir, working_dir, db,
         auth, load_or_create_secret(state_dir, "url_key"), nothing,
         Float64(heartbeat_interval), Float64(heartbeat_deadline), Float64(worker_link_grace),
         scan_on_connect,
@@ -805,8 +825,8 @@ function ServerState(; state_dir::String,
         Dict{String,@NamedTuple{size::Int, mtime::Float64}}(),  # show_mirror_stamps
         Dict{String,ChatIconState}(),             # chat_icons
         String[],                                 # bound_lru
-        Observable(Dict{String,String}()),        # default_session_config (load_settings! below)
-        Observable(Any[]),                        # last_config_options
+        Observable(Dict{String,Dict{String,String}}()),  # default_session_config (load_settings! below)
+        Observable(Dict{String,Vector{Any}}()),           # last_config_options
         Observable(Dict{String,WorkerCredential}()),  # worker_credentials
         Observable(Dict{String,Account}()),       # accounts
         Observable(Dict{String,Invite}()),        # invites
@@ -850,7 +870,7 @@ function Base.copy(s::ServerState, session::Bonito.Session, user::Union{User,Not
     @lock s.lock begin
         ServerState(
             s.lock,
-            s.state_dir, s.working_dir,
+            s.state_dir, s.working_dir, s.db,
             s.auth, s.url_key, user,
             s.heartbeat_interval, s.heartbeat_deadline, s.worker_link_grace,
             s.scan_on_connect,
@@ -912,14 +932,13 @@ end
 workers_file(s::ServerState)    = joinpath(s.state_dir, "workers.json")
 projects_file(s::ServerState)   = joinpath(s.state_dir, "projects.json")
 discovered_file(s::ServerState) = joinpath(s.state_dir, "discovered.json")
-agents_md_file(s::ServerState)  = joinpath(s.state_dir, "AGENTS.md")
 settings_file(s::ServerState)   = joinpath(s.state_dir, "settings.json")
 
 # Persist the server-wide defaults (the home "Defaults" control). Snapshot under
 # the lock, atomic write — same shape as `save_projects!`.
 function save_settings!(s::ServerState)
     data = @lock s.lock let
-        d = Dict{String,Any}("default_session_config" => copy(s.default_session_config[]))
+        d = Dict{String,Any}("default_session_config" => deepcopy(s.default_session_config[]))
         spec = s.harness_spec[]
         spec === nothing || (d["harnesses"] = spec)
         d
@@ -936,14 +955,29 @@ function load_settings!(s::ServerState; manage_harnesses::Bool = false)
     manage_harnesses && (s.harness_spec[] = harness_spec_from_settings(d isa AbstractDict ? d : nothing))
     d isa AbstractDict || return nothing
     dc = get(d, "default_session_config", nothing)
-    if dc isa AbstractDict
-        cfg = Dict{String,String}()
-        for (k, v) in dc
-            v isa AbstractString && !isempty(v) && (cfg[String(k)] = String(v))
-        end
-        s.default_session_config[] = cfg
-    end
+    dc isa AbstractDict && (s.default_session_config[] = session_defaults(dc))
     return nothing
+end
+
+"""
+    session_defaults(d) -> Dict{String,Dict{String,String}}
+
+The per-agent session defaults of settings.json: provider name → option id →
+value. Defaults from before they were per agent were one set, picked from
+Claude's choices, so they are Claude's.
+"""
+function session_defaults(d::AbstractDict)
+    out = Dict{String,Dict{String,String}}()
+    for (k, v) in d
+        if v isa AbstractDict
+            cfg = Dict{String,String}(String(id) => String(x) for (id, x) in v
+                                      if x isa AbstractString && !isempty(x))
+            isempty(cfg) || (out[String(k)] = cfg)
+        elseif v isa AbstractString && !isempty(v)
+            get!(Dict{String,String}, out, provider_name(ClaudeCodeAgent()))[String(k)] = String(v)
+        end
+    end
+    return out
 end
 
 """
@@ -972,134 +1006,11 @@ function harness_spec_from_settings(d::Union{AbstractDict,Nothing})
     return spec
 end
 
-"""
-    global_agents_md(state) -> String
-
-The server-wide agent instructions (`<state_dir>/AGENTS.md`). Composed into the
-MCP briefing for every agent session across all workers and projects, and into
-Claude's native system-prompt append (see `session_meta` in transport.jl). ""
-when the file doesn't exist. Editable from the dashboard, or directly on
-disk (read per session bring-up, so edits apply to the next chat opened —
-no restart needed).
-"""
-function global_agents_md(s::ServerState)
-    f = agents_md_file(s)
-    isfile(f) || return ""
-    return String(strip(read(f, String)))
-end
-
-function set_global_agents_md!(s::ServerState, text::AbstractString)
-    f = agents_md_file(s)
-    mkpath(dirname(f))
-    write(f, String(text))
-    return nothing
-end
-
-# Built-in house rules delivered through MCP to every provider, and appended to
-# Claude's system prompt, ahead of the user's editable AGENTS.md. Product guidance
-# for footguns we keep seeing across agents — keep it short, it rides on every
-# session. (The dashboard textarea shows/edits only the user's AGENTS.md; these
-# rules are composed in at session bring-up via `agents_prompt_appendix`.)
-const BUILTIN_AGENT_RULES = BonitoMCP.AGENT_WORKFLOW * "\n\n" * """
-## Long-running work: use the tool, never shell backgrounding
-Every kind of long work has a tool that this app TRACKS — it shows in the task \
-bar while it runs, and you are notified automatically when it finishes:
-
-  * an external command — `bt_process(action="start", id="build-1", \
-    argv=["make"], label="Build")`. The worker owns it and its taskbar \
-    controls; this works across providers. Use `bt_process` wait/status/output \
-    and interrupt/terminate/kill for that job, never raw PID guessing.
-  * a whole sub-task — the agent's native delegation tool when available and \
-    authorized; with Claude, `Task`/`Agent` with `run_in_background: true`
-  * Julia — `bt_julia_eval` with `background: true`. It returns a run id \
-    (`r4`) at once; the run shows in the task bar, and you are told when it \
-    finishes. Start one per worker/env to run several at once (e.g. a test \
-    suite on each machine). Never background Julia through Bash.
-
-Backgrounding by shell syntax instead — `&`, `nohup`, `disown`, `setsid`, \
-`screen -dm`, `tmux new -d` — produces an ORPHAN: no completion signal, nothing \
-in the task bar, and no notification. You are then left polling for it, which \
-is the failure the next paragraph is about. Don't do it; there is a tool for \
-every case above.
-
-Never start a long command detached and then poll for it from a second watcher \
-task (`until ! kill -0 <pid>; do sleep ...; done`, tail loops, and the like) — \
-such monitors routinely never terminate (PID reuse keeps `kill -0` succeeding) \
-and pile up as zombie background tasks. Run the long command itself as ONE \
-managed job (`bt_process`) with any post-processing (grep/summary) \
-appended after it in the same command.
-
-## Waiting for it: use a bounded wait, never a sleeper
-Use `bt_process(action="wait", id="build-1", seconds=600)` for a managed \
-command, or `bt_julia_wait` for Julia runs. A launch STARTS work; it does not \
-wait for completion. A background launch \
-returns immediately, so if you have nothing else to do the turn simply ends and \
-you are called again seconds later. Turns fire far faster than wall-clock, so \
-"start a `sleep` and check next turn" spawns one orphaned sleeper per cycle — \
-observed live: 130 of them, each firing its own notification on expiry.
-
-When you need to be idle until something finishes, call `bt_wait`. It BLOCKS \
-this turn (a tool call is the only thing that can), leaves no background task \
-and fires no notification:
-
-  * `bt_wait(seconds: 300, reason: "blender render")` — just wait.
-  * `bt_wait(seconds: 600, until: "test -f out/done.flag")` — wait, but return \
-    the moment the condition holds.
-
-`seconds` is required and capped at an hour; hitting the bound is a normal \
-result, so for longer work just call it again. Waiting in ONE long call is \
-cheaper than many short turns, so do not shrink it to poll faster.
-An incoming message delivered to the active turn ends `bt_wait` early. Read \
-that message before continuing; the work you were waiting for keeps running.
-
-For Julia runs, `bt_julia_wait(runs: ["r4", "r5"], seconds: 600)` is the wait: \
-one call for several runs (on any worker), returning each finished run's result.
-
-## Julia
-When running Julia code, always use the `bt_julia_eval` tool and never use \
-`julia -e ...` or scripts via Bash: it keeps a persistent session (loaded \
-packages, variables, and compiled methods carry over; Revise picks up source \
-edits), while every Bash `julia` call spawns a fresh process and pays full \
-startup + compile cost. Use `env_path` = the current project directory (the \
-pwd). There is no exception to this rule.
-There's nothing you cannot do with bt_julia_eval. If you need a fresh process just restart it.
-A few julia rules:
-* there is precompilation and runtime compilation (JIT). Precompilation only compiles a few function which get called as part of a precompile workload. Anything else will get compiled EVERY time you restart julia.
-* Pkg.precompile() can compile A LOT more than just the packages you're using. `using SomePkg` will only precompile and load that package, so its ALWAYS preferable to calling blanko precompile. `Pkg.precompile()` is really just for the case where you want to precompile ALL packages in your environment, which is usually not what you want.
-* Revise will automatically pick up edits to source files in your environment, so you can edit a file and then call the function again without restarting julia. This is the preferred workflow for development.
-* Since Revise v3.17, even struct changes should be supported - if something doesn't seem to change investigate.
-    There are three error sources: new function doesnt parse, there was an error, or somehow the the file wasnt saved. You can also call `Revise.revise()`, to surface any error.
-    What won't work is calling `Pkg.precompile()` - julia always compiles at runtime, and if something doesn't compile, then your only option is to restart Julia - and then everything should get picked up on the next using.
-    Julia's file based cache invalidation is perfect, never in my 14 years of Julia was there a case, where a file change wasn't picked up, so dont even debug in that direction.
-* never ever use `try; xxx; catch; end;` its absolutely horrible to blanket catch errors and not report them. Even `@debug err` is bad, since its not printing by default.
-"""
-
-# The MCP briefing and Claude's `_meta.systemPrompt.append` share one source:
-# the built-in rules plus the user's AGENTS.md (when present).
-function agents_prompt_appendix(s::ServerState)
-    user = global_agents_md(s)
-    return isempty(user) ? BUILTIN_AGENT_RULES : BUILTIN_AGENT_RULES * "\n\n" * user
-end
-
-"""
-    agents_prompt_appendix(state, project_id) -> String
-
-The system-prompt appendix for ONE chat: the server-wide rules plus, for a
-`dev_mode` project, the briefing that tells the agent where it is and what the
-`bt_dev_*` tools are for, and for an app's chat, the app's briefing. Delivered as system prompt rather than as an opening
-message so the debug chat costs nothing until the user actually asks something.
-"""
-function agents_prompt_appendix(s::ServerState, project_id::AbstractString)
-    base = agents_prompt_appendix(s)
-    isempty(project_id) && return base
-    p = get(s.projects[], String(project_id), nothing)
-    p === nothing && return base
-    # An app's chat: what the app tells its agent (apps.jl).
-    app = app_prompt_appendix(s, p)
-    isempty(app) || (base *= "\n\n" * app)
-    p.dev_mode || return base
-    return base * "\n\n" * dev_mode_briefing(s, p)
-end
+# Built-in house rules: what every agent of every provider starts with, ahead of
+# the rules users write (rules.jl). Claude gets them as its system prompt, the
+# others through the MCP handshake. Kept to what an agent needs on every turn;
+# the rest is the manual behind `bt_help(topic)` (BonitoMCP/src/workflow.jl).
+const BUILTIN_AGENT_RULES = BonitoMCP.AGENT_CORE
 
 # What a dev-mode chat's agent is told about its own situation. Kept short and
 # concrete: the tools carry their own documentation, so this only has to
@@ -1641,6 +1552,8 @@ function save_projects!(s::ServerState)
                      "dev_mode"      => p.dev_mode,
                      "remote_eval"   => p.remote_eval,
                      "chat_messaging" => p.chat_messaging,
+                     "history_search" => p.history_search,
+                     "history_private" => p.history_private,
                      "app"           => p.app,
                      "app_key"       => p.app_key,
                      "desired_config" => p.desired_config)
@@ -1691,6 +1604,9 @@ function load_projects!(s::ServerState)
             # never assumed.
             p.remote_eval = get(d, "remote_eval", false) === true
             p.chat_messaging = get(d, "chat_messaging", false) === true
+            # Absent ⇒ false: reading other chats is granted per chat.
+            p.history_search = get(d, "history_search", false) === true
+            p.history_private = get(d, "history_private", false) === true
             app = get(d, "app", "")
             p.app = app isa AbstractString ? String(app) : ""
             key = get(d, "app_key", "")
@@ -1822,8 +1738,7 @@ end
 
 Where the server keeps its mirror of `(worker_name, name)`'s files. We
 disambiguate by worker name so two workers can each have a project called
-"BonitoAgents" without their server-side mirrors (or `.bonitoAgents/chat.md`
-histories) overwriting each other. The decision to *merge* same-named
+"BonitoAgents" without their server-side mirrors overwriting each other. The decision to *merge* same-named
 projects from different workers is intentionally separate, and only
 surfaces when the user explicitly asks to sync between them.
 """

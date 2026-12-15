@@ -92,7 +92,7 @@ function reset_dialback_or_warn(reset!::Function, what::AbstractString)
 end
 
 export TestServer, dev_server, add_worker!, drop_worker_connection!,
-       text, user, thought, edit, bash, todo, usage, commands, delay, tool, tool_update,
+       text, user, compaction, thought, edit, bash, todo, usage, commands, delay, tool, tool_update,
        kimi_tool, codex_mcp_tool, codex_shell, codex_image, REPLAY_FN,
        post_turn,
        sub_text, sub_tool,
@@ -113,6 +113,14 @@ text(s::AbstractString)                 = Dict("type" => "text",    "text"  => S
 # A replayed USER turn — only meaningful inside a `REPLAY_FN` script (the
 # session/load history the mock re-streams); prompts never produce user events.
 user(s::AbstractString)                 = Dict("type" => "user",    "text"  => String(s))
+# A context compaction, as claude-agent-acp reports it: live (a turn's events,
+# or `post_turn` for one the adapter starts on an idle session) send
+# `status = "in_progress"` first and the end with the same `id`; a replay sends
+# the completed one only.
+compaction(summary::AbstractString = ""; id::AbstractString = "compaction-1",
+           status::AbstractString = "completed", error::AbstractString = "") =
+    Dict("type" => "compaction", "id" => String(id), "status" => String(status),
+         "summary" => String(summary), "error" => String(error))
 
 """
     post_turn(events; delay_ms = 300) -> Dict

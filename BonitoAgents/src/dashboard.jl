@@ -441,71 +441,27 @@ function bring_up_project_session!(state::ServerState, p::ProjectInfo;
 
     # A RESUMED chat keeps its conversation only in claude's session — it replays
     # via `session/load` when the agent binds. Lazy binding defers that to the
-    # first turn, so a freshly imported chat (no server-side `chat.md` history
+    # first turn, so a freshly imported chat (no server-side history
     # yet) opens BLANK until the user types ("an old chat is sometimes empty").
     # When we're resuming and have no local history to show, bind the agent NOW
     # so the history replays straight away. Async so the chat view still mounts
-    # instantly; the replayed `msgs.count` fills it in. (A chat that already has
-    # `chat.md` history renders it immediately and needs no eager bind — and
-    # skipping it there also avoids a needless `reconcile_replay!`.)
-    # ALSO bind eagerly when we DO have local history but the session's jsonl
-    # has advanced since our last reconcile (the user continued the session in
-    # the Claude Code CLI / another server): without this the chat shows a
-    # frozen snapshot until the first send — and the bind-triggered reconcile
-    # then floods the adopted history in around the user's message. The
-    # watermark is a per-chat stamp file updated after every reconcile; the
-    # session's freshness comes from the worker scan (`state.discovered`).
+    # instantly; the replayed `msgs.count` fills it in. A chat that already has
+    # stored history renders it immediately and needs no eager bind: work done
+    # on its session outside BonitoAgents comes in only through "Sync with
+    # outside work" (`sync_outside_work!`).
     # A fresh chat binds eagerly too: its config pills (model, permission mode)
     # ride the `session/new` result, so lazy binding left "+ new thread" showing
     # neither until the user had already sent something.
-    eager_bind = if p.resume_session_id !== nothing
-        isempty(shared(model).msgs_store) || session_advanced_since_sync(state, p)
-    else
-        isempty(shared(model).msgs_store)      # brand-new thread, nothing to show yet
-    end
-    if eager_bind
+    if isempty(shared(model).msgs_store)
         Base.errormonitor(@async try
             restart_chat_session!(model)
         catch e
             @warn "eager bind on open failed" project_id = p.id exception = (e, catch_backtrace())
         end)
-    else
-        maybe_resync_on_open!(state, p, model)
     end
 
     fire_auto_prompt!(model)
     return model
-end
-
-# How stale a worker's scan may be before opening a chat refreshes it: long
-# enough that clicking between chats doesn't scan on every click.
-const RESCAN_ON_OPEN_AFTER = 30.0
-
-"""
-    maybe_resync_on_open!(state, p, model)
-
-Refresh `p`'s worker scan when it's stale, then bind if the session moved on.
-
-`session_advanced_since_sync` reads `state.discovered`, which was only ever
-refreshed on a worker's FIRST connect or by the Rescan button — so continuing a
-session in the Claude CLI left the freshness signal itself stale, and re-opening
-the chat showed a frozen snapshot. Async: the view mounts immediately and the
-replayed history fills in.
-"""
-function maybe_resync_on_open!(state::ServerState, p::ProjectInfo, model)
-    p.resume_session_id === nothing && return nothing
-    last = lock(() -> get(state.last_scan, p.worker_id, 0.0), state.lock)
-    time() - last < RESCAN_ON_OPEN_AFTER && return nothing
-    Base.errormonitor(@async try
-        # A Claude chat's session is in the session files: no agent needs to
-        # start for it. Another agent's is known only by asking the agents.
-        scan_and_store!(state, p.worker_id; agents = !(project_provider(p) isa ClaudeCodeAgent))
-        # Re-ask now that the scan is current; bind only if it actually moved.
-        session_advanced_since_sync(state, p) && restart_chat_session!(model)
-    catch e
-        @warn "resync on open failed" project_id = p.id exception = (e, catch_backtrace())
-    end)
-    return nothing
 end
 
 # Short alias used by the move/copy plumbing below + the "Sync to server"
@@ -548,6 +504,10 @@ function stop_session!(state::ServerState, p::ProjectInfo)
         # leak_cycle leak). Unlike the restart path's `stop!(model.agent)`, a
         # closed chat never reuses THIS agent — a reopen builds a fresh one.
         stop!(model.agent; permanent = true)
+        # Its subagents and background commands ended with the agent: their
+        # cards say so and go to the history now, before a reopen reads it. A
+        # card that was never written left a revived subagent without one.
+        interrupt_background_tasks!(model; reason = "chat_closed")
         notify_chats!(state)   # drop from the active-chats sidebar
     end
     release_project!(state, p)
@@ -653,6 +613,7 @@ function delete_chat!(state::ServerState, p::ProjectInfo;
         save_projects!(state)
     end
     rm(joinpath(state.state_dir, "chats", p.id); recursive = true, force = true)
+    forget_chat!(ChatHistory(state.db, p.id))
     session_id === nothing || notify(state.discovered)
     notify_projects!(state)
     notify_chats!(state)
@@ -1707,34 +1668,6 @@ const DashboardStyles = Bonito.Styles(
     CSS(".bt-install-copy:hover",
         "background" => "rgba(255,255,255,0.12)"),
 
-    # ── Global agent instructions (AGENTS.md) editor ─────────────────────────
-    CSS(".bt-agents-hint",
-        "font-size" => "var(--bw-font-size-sm)", "color" => "var(--bw-text-muted)",
-        "line-height" => "1.5"),
-    CSS(".bt-agents-textarea",
-        "width" => "100%", "box-sizing" => "border-box",
-        "padding" => "10px 12px",
-        "border" => "1px solid var(--bw-border-strong)",
-        "border-radius" => "var(--bw-radius-sm)",
-        "background" => "var(--bw-bg-panel)",
-        "color" => "var(--bw-text)",
-        "font-family" => "ui-monospace, SFMono-Regular, Menlo, monospace",
-        "font-size" => "var(--bw-font-size-ui)", "line-height" => "1.5",
-        "resize" => "vertical",
-        "outline" => "none",
-        "transition" => "border-color 120ms, box-shadow 120ms"),
-    CSS(".bt-agents-textarea:focus",
-        "border-color" => "var(--bw-accent)",
-        "box-shadow" => "0 0 0 3px rgba(59,130,246,0.18)"),
-    CSS(".bt-agents-actions",
-        "display" => "flex", "align-items" => "center", "gap" => "10px",
-        "justify-content" => "flex-end"),
-    CSS(".bt-agents-status",
-        "font-size" => "var(--bw-font-size-sm)", "color" => "var(--bw-text-muted)",
-        "flex" => "1 1 auto", "min-width" => "0",
-        "overflow" => "hidden", "text-overflow" => "ellipsis",
-        "white-space" => "nowrap"),
-
     # ── Responsive ───────────────────────────────────────────────────────────
     # Below ~560px is the "phone" branch. Each rule pairs with a non-mobile
     # default; the comment names which layout we're switching FROM →
@@ -2456,7 +2389,7 @@ function settings_dom(session::Bonito.Session, state::ServerState;
                 copy_ui.button),
             debug_section(session, state, current_view);
             class = "bt-card bt-settings"),
-        agents_md_section(session, state),
+        rules_settings_section(session, state),
         page_phase(() -> shares_section(session, state), :shares),
         # Your account behind the proxy; accounts, invites and agent adapter
         # versions for admins.
@@ -2611,48 +2544,6 @@ function copy_project_controls(session::Bonito.Session, state::ServerState, busy
             class = "bt-form")
     end
     return (; button = DOM.div(button, shown_error(false); class = "bt-copy-project"), modal = form)
-end
-
-"""
-    agents_md_section(session, state)
-
-The global agent instructions (state_dir/AGENTS.md), included in the MCP
-briefing and Claude's native system-prompt append. Read at session bring-up,
-so a save applies to new or restarted agent sessions.
-"""
-function agents_md_section(session::Bonito.Session, state::ServerState)
-    status = Observable("")
-    saved  = Observable{Union{Nothing,String}}(nothing)
-    on(session, saved) do txt
-        txt === nothing && return
-        try
-            set_global_agents_md!(state, txt)
-            safe_set!(status, "saved · applies to chats opened from now on")
-        catch e
-            @warn "AGENTS.md save failed" exception = e
-            safe_set!(status, "save failed: $(sprint(showerror, e))")
-        end
-    end
-    return DOM.div(
-        DOM.div(DOM.h2("Agent instructions"); class = "bt-section"),
-        DOM.div(
-            DOM.div("Shared instructions for every worker, applied when an agent session " *
-                    "starts or restarts alongside the built-in workflow guidance.";
-                    class = "bt-agents-hint"),
-            DOM.textarea(global_agents_md(state);
-                class = "bt-agents-textarea", rows = 6,
-                placeholder = "e.g. ## Conventions every agent must follow…"),
-            DOM.div(
-                DOM.span(status; class = "bt-agents-status"),
-                DOM.button("Save";
-                    class = "bw-btn bw-btn-sm",
-                    onclick = js"""event => {
-                        const ta = event.target.closest('.bt-agents-block')
-                                       .querySelector('textarea');
-                        $(saved).notify(ta.value);
-                    }""");
-                class = "bt-agents-actions");
-            class = "bt-card bt-agents-block"))
 end
 
 # One install command with its Copy button. The command is copied from its own

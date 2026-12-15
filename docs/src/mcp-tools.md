@@ -465,6 +465,56 @@ The legacy `bt_dev_control(op="send_message")` uses the same opt-in checks. Dev
 mode does not grant messaging, and stale dev-tool calls are refused by the server
 as soon as dev mode is switched off.
 
+## `bt_history`, what chats said and did
+
+```julia
+bt_history(action="search", query="jail lumi")
+bt_history(action="read", chat="<chat id>", message=1234, before=2, after=8)
+bt_history(action="chats")
+bt_history(action="query", sql="SELECT kind, count(*) FROM messages GROUP BY kind")
+```
+
+The server keeps every chat's history: user messages, replies, thinking, tool
+calls, plans and compaction summaries. `bt_history` lets the agent search and
+read it, verbatim. A chat can always read its own history, including everything
+before a compaction. The user's other chats are searchable only while the
+chat's **Search other chats** switch (⋯ menu) is on; it is off by default. A
+chat marked **Private history** never shows up in another chat's search,
+whatever that chat's switch says. The server checks both on every call, from
+the chat whose agent asks, so the switches take effect at once.
+
+`search` takes a query in SQLite's full-text syntax (words, `"a phrase"`,
+`prefix*`, `OR`, `NOT`); a query that is not valid syntax, such as `bt-sudo`, is
+searched as plain words. It can be narrowed to one chat, one kind of message
+(`user`, `agent`, `thought`, `tool`, `plan`, `summary`) and a time range
+(`since`, `until`). Hits are ranked by relevance and name the chat, the message
+id, its time and a snippet. `read` returns the messages around a hit, or a
+chat's newest ones; `full_tools=true` adds each tool call's arguments and
+output. `chats` lists the chats the agent may read, the most recently active
+first. `query` runs one SQLite `SELECT` over the same chats, for what a search
+can't answer: counts, time ranges, joins. Its tables (`chats`, `messages`,
+`tools`, `frames`) hold only the chats the agent may read, and reading is all
+it can do; a query is ended after 10 seconds. With the switch on, the agent's
+instructions also name the most recently active chats, so a question about
+earlier work finds its chat first.
+
+## `bt_rules`, rules the user keeps
+
+```julia
+bt_rules(action="list")
+bt_rules(action="propose", scope="user", rule="Never push without asking.")
+```
+
+Besides the built-in workflow guidance, every agent is told the server's rules
+(Settings, admins), its user's (Settings, for all their chats), its project
+folder's (the chat's ⋯ → Rules, for every chat in a folder of that name on any
+worker) and the `AGENTS.md`, else `CLAUDE.md`, of each package the project
+develops in `dev/`, which the worker reads when the session starts. `list`
+returns them. When the user states a rule that should hold from now on, the
+agent proposes it with `propose` and a `scope` of `user` or `folder`. The chat
+shows it on a card with **Accept** and **Dismiss**; it is kept only when the
+user accepts, and then reaches sessions started after.
+
 ## `bt_share`, a link for anyone
 
 ```

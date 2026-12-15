@@ -59,20 +59,19 @@ function dispatch!(out, req::AbstractDict)
     params = get(req, "params", Dict{String,Any}())
 
     if method == "initialize"
-        send_response!(out, id, Dict(
+        result = Dict{String,Any}(
             "protocolVersion" => PROTOCOL_VERSION,
             "capabilities" => Dict("tools" => Dict("listChanged" => false)),
-            "serverInfo" => Dict("name" => SERVER_NAME, "version" => SERVER_VERSION),
-            "instructions" => workflow_instructions(),
-        ))
+            "serverInfo" => Dict("name" => SERVER_NAME, "version" => SERVER_VERSION))
+        # An agent that got the instructions as its system prompt does not get
+        # them a second time here (`mcp_instructions`).
+        instructions = mcp_instructions()
+        isempty(instructions) || (result["instructions"] = instructions)
+        send_response!(out, id, result)
     elseif method == "notifications/initialized"
         # Notification, no response
     elseif method == "tools/list"
-        tools = Dict{String,Any}[Dict{String,Any}(
-            "name" => t.name,
-            "description" => t.description,
-            "inputSchema" => t.input_schema,
-        ) for t in available_tools()]
+        tools = Dict{String,Any}[tool_spec(t) for t in available_tools()]
         # The server's apps add theirs (tools/app_tools.jl).
         append!(tools, app_tool_specs())
         send_response!(out, id, Dict("tools" => tools))

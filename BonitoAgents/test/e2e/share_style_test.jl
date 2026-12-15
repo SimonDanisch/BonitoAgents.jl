@@ -39,7 +39,10 @@
     panel="document.querySelector('.bt-file-view')"
     @test TK.wait_for(s,"dashboard file view uses the same widget","!!$panel?.querySelector('.bt-file-toolbar .bt-share-result')";timeout=60)
     @test TK.eval_js(s,"($style)($panel.querySelector('.bt-file-toolbar'))")==chat_style
-    TK.click(s,".bt-file-view .bt-share-result")
+    # Enabled first, as in the chat above: a click on the still-disabled button
+    # did nothing on a slow CI runner.
+    @test TK.wait_for(s,"dashboard share button ready","$panel.querySelector('.bt-file-toolbar .bt-share-result')?.disabled===false";timeout=60)
+    TK.eval_js(s,"$panel.querySelector('.bt-file-toolbar .bt-share-result').click(); true")
     @test TK.wait_for(s,"dashboard shares through the same control",
         "$panel.querySelector('.bt-share-link')?.getAttribute('href')?.includes('/s/')";timeout=30)
     TK.emulate_phone(s) do

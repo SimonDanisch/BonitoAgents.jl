@@ -130,8 +130,7 @@ end
             p = BT.ProjectInfo(id, id, "w1", mkpath(joinpath(dir, "srv", id)), "/w/$(id)", now(UTC))
             p.owner = owner
             state.projects[][id] = p
-            mkpath(joinpath(dir, "chats", id))
-            write(joinpath(dir, "chats", id, "acp.jsonl"), "{\"direction\":\"in\"}\n")
+            BT.log_frame!(BT.ChatHistory(state.db, id), :in, Dict("method" => "session/update"))
         end
         unknown(r) = r.status == 404 && occursin("unknown project", String(r.body))
         index = String(get_("/acp-log", as("carol")).body)

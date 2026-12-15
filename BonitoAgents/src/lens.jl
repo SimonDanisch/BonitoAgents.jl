@@ -143,6 +143,7 @@ msg_lens_keys(::UserMsg)     = ["user_message", "user"]
 msg_lens_keys(::AgentMsg)    = ["agent", "agent_message"]
 msg_lens_keys(::ThoughtMsg)  = ["thought", "thinking"]
 msg_lens_keys(::SummaryMsg)  = ["summary"]
+msg_lens_keys(::NoteMsg)     = ["note"]
 msg_lens_keys(::TodoListMsg) = ["plan", "todo", "todos"]
 msg_lens_keys(m::ToolMsg)    = ["tool", "tools", tool_key(m)]
 msg_lens_keys(::ChatMsg)     = String[]
@@ -151,6 +152,7 @@ msg_search_text(m::UserMsg)     = m.text
 msg_search_text(m::AgentMsg)    = m.text
 msg_search_text(m::ThoughtMsg)  = m.text
 msg_search_text(m::SummaryMsg)  = m.text
+msg_search_text(m::NoteMsg)     = m.text
 msg_search_text(m::TodoListMsg) = join((e.content for e in m.entries), " ")
 function msg_search_text(m::ToolMsg)
     parts = String[tool_title(m), tool_summary(m)]

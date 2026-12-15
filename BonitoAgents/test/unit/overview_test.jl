@@ -1,5 +1,5 @@
 # Headless: the recent-chats overview data layer (overview.jl) — the card
-# selection (last N by chat.md mtime), the user-prompt snippets (system tags /
+# selection (last N by newest message), the user-prompt snippets (system tags /
 # interruption markers stripped, auto-continues skipped), and persistent chat image identities. Everything derives
 # from the persisted store, so these tests exercise exactly the code path a
 # server restart takes (no live ChatModel involved).
@@ -18,17 +18,17 @@
 
     newstate() = BT.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
 
-    # A persisted chat for project `pid`: write user messages through the real
-    # writer (append_user → the exact chat.md form load_history parses).
-    function seed_chat!(state, pid, name, prompts; title = nothing)
+    # A persisted chat for project `pid`: its user messages stored as the real
+    # writer stores them (`message_row`), at time `at`.
+    function seed_chat!(state, pid, name, prompts; title = nothing, at = BT.now(BT.UTC))
         cwd = mktempdir()
         p = BT.ProjectInfo(pid, name, "w1", cwd, cwd, BT.now(BT.UTC))
         title === nothing || (p.title[] = title)
         state.projects[][pid] = p
-        chat_dir = BT.chat_storage_dir(state, pid, cwd)
-        sess = BT.load_session(chat_dir, cwd)
+        h = BT.ChatHistory(state.db, pid)
+        BT.load_session(h, cwd)
         for t in prompts
-            BT.append_user(sess, BT.UserMsg(t))
+            BT.append_message!(h, BT.message_row(BT.UserMsg(t)); ts = BT.history_time(at))
         end
         return p
     end
@@ -60,14 +60,12 @@
         @test overview_snippets(msgs2; limit = 3) == ["real"]
     end
 
-    @testset "recent_chat_cards: mtime order, limit, counts, persistence path" begin
+    @testset "recent_chat_cards: activity order, limit, counts, persistence path" begin
         state = newstate()
-        # 8 chats, mtimes staggered oldest→newest by explicit touch.
+        # 8 chats, their messages staggered oldest→newest.
         for i in 1:8
             seed_chat!(state, "proj000$(i)", "chat-$i", ["prompt for chat $i"];
-                       title = i == 8 ? "pinned title" : nothing)
-            f = joinpath(state.state_dir, "chats", "proj000$(i)", "chat.md")
-            run(`touch -d "2026-01-0$(i) 12:00" $f`)
+                       title = i == 8 ? "pinned title" : nothing, at = BT.DateTime(2026, 1, i, 12))
         end
         cards = BT.recent_chat_cards(state)
         @test length(cards) == 6                              # capped at OVERVIEW_LIMIT
@@ -95,8 +93,8 @@
         msgs = BT.ChatMsg[attachment("red.svg")]
         append!(msgs, [BT.UserMsg("later message $i") for i in 1:250])
         push!(msgs, attachment("missing.png"), attachment("notes.txt"))
-        chat_dir = BT.chat_storage_dir(state, p.id, p.server_path)
-        selected = BT.select_chat_icon!(state, p, msgs, chat_dir)
+        history = BT.ChatHistory(state.db, p.id)
+        selected = BT.select_chat_icon!(state, p, msgs, history)
         @test selected !== nothing
         @test read(selected, String) == red  # searches beyond the old 200-message window
         @test dirname(selected) == BT.chat_icon_dir(state, p)
@@ -104,7 +102,7 @@
         # New pictures do not change the identity.
         write(joinpath(att, "blue.svg"), blue)
         push!(msgs, attachment("blue.svg"))
-        @test BT.select_chat_icon!(state, p, msgs, chat_dir) == selected
+        @test BT.select_chat_icon!(state, p, msgs, history) == selected
         @test BT.chat_icon_image(state, p).local_path == selected
         @test isempty(state.chat_models)  # does not need a live chat
 
@@ -129,7 +127,7 @@
             working_dir=state.working_dir)
         @test BT.chat_icon_image(again, p).local_path == chosen
         @test read(chosen, String) == blue
-        @test BT.select_chat_icon!(again, p, msgs, chat_dir) == chosen
+        @test BT.select_chat_icon!(again, p, msgs, history) == chosen
 
         # A picture that cannot be read leaves the identity alone; picking the
         # current one again is a no-op.

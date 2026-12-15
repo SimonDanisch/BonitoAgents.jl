@@ -72,19 +72,16 @@ function result_content(m::JuliaEvalToolMsg, acp_content)
     return acp_content
 end
 
-# The finished run's content: in memory, or from its file after a restart.
+# The finished run's content: in memory, or from the history after a restart.
 function run_content(m::JuliaEvalToolMsg)
     r = m.run
     r !== nothing && !isempty(r.content) && return r.content
     chat = tool_chat(m)
     chat === nothing && return nothing
-    path = run_content_file(chat.chat_dir, tool_id(m))
-    isfile(path) || return nothing
-    return AgentClientProtocol.parse_tool_content(get(open(JSON.parse, path), "content", Any[]))
+    body = tool_body(chat.history, tool_id(m); part = "run")
+    body === nothing && return nothing
+    return AgentClientProtocol.parse_tool_content(get(body, "content", Any[]))
 end
-
-run_content_file(chat_dir::AbstractString, tool_id::AbstractString) =
-    joinpath(tools_dir(chat_dir), String(tool_id) * ".run.json")
 
 # The header of a run's card, whoever builds it (a live update or a re-render
 # from the store): live while the run is, in the bar when it is.
@@ -334,16 +331,16 @@ function run_running!(chat::ChatModel, m::JuliaEvalToolMsg; reopened::Bool = fal
     return nothing
 end
 
-# The run ended: its content becomes the card's result. Kept in its own file
-# next to the call's content (which the call's completion may still overwrite),
-# so a reload shows the run's result, not the call's start notice.
+# The run ended: its content becomes the card's result. Kept as its own part
+# of the tool's body, apart from the call's content (which the call's completion
+# may still overwrite), so a reload shows the run's result, not the call's
+# start notice.
 function run_ended!(chat::ChatModel, m::JuliaEvalToolMsg)
     r = m.run
     h = m.message
     content = r.content
-    isempty(content) || atomic_write(run_content_file(chat.chat_dir, h.id)) do io
-        JSON.print(io, Dict{String,Any}("content" => [tool_content_to_dict(c) for c in content]))
-    end
+    isempty(content) || store_tool!(chat.history, h.id,
+        Dict{String,Any}("content" => [tool_content_to_dict(c) for c in content]); part = "run")
     h.summary = eval_env_summary(m)
     d = Dict{String,Any}("type" => "tool_update", "id" => h.id, "summary" => h.summary)
     # A foreground run that ended INSIDE its call: the call's own completion

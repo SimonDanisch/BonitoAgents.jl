@@ -27,7 +27,7 @@ BonitoMCP = {path = "../BonitoMCP"}
 BonitoWorker = {path = "../BonitoWorker"}
 RemoteSync = {path = "../RemoteSync"}
 WorkerLink = {path = "../WorkerLink"}
-BonitoBook = {rev = "sd/llm-improvements", url = "https://github.com/SimonDanisch/BonitoBook.jl.git"}
+BonitoBook = {rev = "main", url = "https://github.com/SimonDanisch/BonitoBook.jl.git"}
 MsgPack = {url = "https://github.com/JuliaIO/MsgPack.jl", rev = "master"}
 
 [compat]

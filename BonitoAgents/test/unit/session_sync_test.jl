@@ -1,15 +1,12 @@
-# The reconcile planner: how a resumed session's replay merges into the stored
-# history. Pure function (store snapshot × replay candidates × pending-send
-# count → plan), so every ordering rule the chat depends on is pinned here:
+# `plan_adopt`: which messages of the agent's history "Sync with outside work"
+# adds after the chat's newest ones. Pure (stored messages × agent history →
+# plan), so every rule is pinned here:
 #
-#   • prefix fast-path: our history is a prefix of the replay → adopt the tail.
-#   • suffix anchor: the replay diverges at the FRONT (claude compacted — it
-#     now starts with a summary), but our LAST messages appear as a run inside
+#   • shared start: our history is a start of the agent's → adopt the rest.
+#   • suffix anchor: the agent's history starts differently (it compacted and
+#     now opens with a summary), but our LAST messages appear as a run inside
 #     it → adopt only what follows that run. No duplicates, ever.
-#   • pending sends: user bubbles the agent hasn't seen stay at the END; the
-#     anchor never matches them and adopted messages land BEFORE them.
-#   • full divergence: nothing anchors → :diverged (caller rebuilds from the
-#     replay behind a backup + separator).
+#   • nothing anchors → :diverged, and nothing is added.
 @testitem "unit:session_sync_planner" tags = [:unit] begin
     import BonitoAgents as BA
     import AgentClientProtocol as ACP
@@ -20,7 +17,7 @@
     RA(t) = ACP.AgentMessage(t)                # replayed agent turn
 
     @testset "empty store adopts everything" begin
-        plan = BA.plan_reconcile(BA.ChatMsg[], [RU("hi"), RA("hello")], 0)
+        plan = BA.plan_adopt(BA.ChatMsg[], [RU("hi"), RA("hello")])
         @test plan.mode == :append
         @test length(plan.adopt) == 2
     end
@@ -28,14 +25,14 @@
     @testset "prefix fast-path adopts only the tail" begin
         existing = BA.ChatMsg[u("hi"), a("hello")]
         replay   = [RU("hi"), RA("hello"), RU("more"), RA("sure")]
-        plan = BA.plan_reconcile(existing, replay, 0)
+        plan = BA.plan_adopt(existing, replay)
         @test plan.mode == :append
         @test [ACP.text(m) for m in plan.adopt] == ["more", "sure"]
     end
 
     @testset "identical store and replay is a no-op" begin
         existing = BA.ChatMsg[u("hi"), a("hello")]
-        plan = BA.plan_reconcile(existing, [RU("hi"), RA("hello")], 0)
+        plan = BA.plan_adopt(existing, [RU("hi"), RA("hello")])
         @test plan.mode == :noop
     end
 
@@ -49,37 +46,15 @@
         replay = [RU("This session is being continued from a previous conversation. Summary: …"),
                   RU("recent"), RA("recent reply"),
                   RU("new question"), RA("new answer")]
-        plan = BA.plan_reconcile(existing, replay, 0)
+        plan = BA.plan_adopt(existing, replay)
         @test plan.mode == :append
         @test [ACP.text(m) for m in plan.adopt] == ["new question", "new answer"]
-    end
-
-    @testset "pending sends never anchor; adoption lands before them" begin
-        # The last stored message is a FRESH user bubble the agent hasn't seen
-        # (pending = 1). The anchor must come from the messages before it, and
-        # the plan must say "insert before the pending tail".
-        existing = BA.ChatMsg[u("hi"), a("hello"), u("my fresh unseen message")]
-        replay   = [RU("hi"), RA("hello"), RU("outside turn"), RA("outside reply")]
-        plan = BA.plan_reconcile(existing, replay, 1)
-        @test plan.mode == :append
-        @test [ACP.text(m) for m in plan.adopt] == ["outside turn", "outside reply"]
-        # splice position: after the known history, before the pending bubble.
-        @test plan.insert_at == 2
-    end
-
-    @testset "pending-only store adopts everything in front" begin
-        existing = BA.ChatMsg[u("typed into a stale chat")]
-        replay   = [RU("hi"), RA("hello")]
-        plan = BA.plan_reconcile(existing, replay, 1)
-        @test plan.mode == :append
-        @test length(plan.adopt) == 2
-        @test plan.insert_at == 0
     end
 
     @testset "full divergence is flagged, never merged" begin
         existing = BA.ChatMsg[u("completely"), a("different"), u("history")]
         replay   = [RU("nothing"), RA("in common")]
-        plan = BA.plan_reconcile(existing, replay, 0)
+        plan = BA.plan_adopt(existing, replay)
         @test plan.mode == :diverged
     end
 
@@ -88,7 +63,7 @@
         # of it — claude knows less than we do (e.g. session forked). Nothing
         # to adopt; must not truncate or duplicate.
         existing = BA.ChatMsg[u("hi"), a("hello"), u("more"), a("sure")]
-        plan = BA.plan_reconcile(existing, [RU("hi"), RA("hello")], 0)
+        plan = BA.plan_adopt(existing, [RU("hi"), RA("hello")])
         @test plan.mode == :noop
     end
 end

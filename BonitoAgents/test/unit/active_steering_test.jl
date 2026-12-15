@@ -17,7 +17,7 @@
     end
     respond(t, id, result) = put!(t.incoming, JSON.json(Dict("jsonrpc" => "2.0", "id" => id, "result" => result)))
     st = BT.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
-    m = BT.ChatModel(st, mktempdir(); agent = BT.WorkerAgent(st, "offline", "/project"))
+    m = BT.ChatModel(st, mktempdir(); project_id = "steering", agent = BT.WorkerAgent(st, "offline", "/project"))
     transport = SteeringTransport()
     cli = ACP.Client(ACP.Connection(transport, ACP.DiscardHandler()), "session", "/project",
         Dict{String,Any}("bonitoActiveSteering" => true))

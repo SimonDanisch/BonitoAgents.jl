@@ -185,10 +185,18 @@ function serve(; host::String        = "127.0.0.1",
     apply_proxy!(state)
     import_setup_link!(state)
     watch_authelia_log!(state)
+    trim_history_daily!(state)
     @info "BonitoAgents dashboard running" url=base_url state=sd auth=nameof(typeof(auth))
     announce(auth, base_url)
     return state
 end
+
+# `trim_history!` now and then once a day, for as long as the server runs.
+trim_history_daily!(state::ServerState; every::Real = 24 * 3600.0) =
+    Base.errormonitor(@async while Bonito.HTTPServer.isrunning(state.srv)
+        trim_history!(state.db)
+        sleep(every)
+    end)
 
 # Where the server may listen. Behind the proxy and on one machine, localhost
 # only: Caddy forwards to it there, and a server that lets every worker in must
@@ -350,22 +358,17 @@ end
 
 # ── ACP wire-frame log routes ────────────────────────────────────────────────
 #
-# /acp-log            — HTML index of projects that have an acp.jsonl
-# /acp-log/<pid>      — the raw JSONL (one {"ts","dir","msg"} envelope per
-#                       line), append-only, written by `acp_frame_logger`.
+# /acp-log            — HTML index of the chats with ACP frames
+# /acp-log/<pid>      — the chat's frames as JSONL (one {"ts","dir","msg"}
+#                       envelope per line), kept by `acp_frame_logger`.
 #                       Refresh the tab to see new frames.
 #
-# Served straight from disk (state_dir/chats/<pid>/acp.jsonl) so logs are
-# readable even when no live ChatModel exists for the project. Legacy
-# project-id-less chats (<cwd>/.bonitoAgents) are deliberately NOT exposed.
+# Served from the history, so logs are readable even when no live ChatModel
+# exists for the project.
 function add_acp_log_routes!(srv::Bonito.Server, state::ServerState)
     index_handler = function(context)
-        chats_root = joinpath(state.state_dir, "chats")
-        ids = isdir(chats_root) ?
-            filter(id -> isfile(joinpath(chats_root, id, "acp.jsonl")) &&
-                         request_sees_chat(state, context.request, id),
-                   sort!(readdir(chats_root))) :
-            String[]
+        ids = filter(id -> request_sees_chat(state, context.request, id),
+                     chats_with_frames(state.db))
         items = map(ids) do id
             p = get(state.projects[], id, nothing)
             label = esc_html(p === nothing ? id : "$(p.name) ($id)")
@@ -411,19 +414,14 @@ const ACP_LOG_ROUTE_RE = r"^/acp-log/([A-Za-z0-9_-]+)/?(?:$|\?)"
 
 # Plain function (no live HTTP server needed) so tests can call it directly.
 function acp_log_response(state::ServerState, project_id::AbstractString)
-    # Defense-in-depth: the route regex already constrains the charset, but
-    # never join an unvalidated id into a filesystem path.
-    occursin(r"^[A-Za-z0-9_-]+$", project_id) ||
-        return HTTP.Response(404, ["Content-Type" => "text/plain; charset=utf-8"],
-                             body = "invalid project id\n")
-    path = joinpath(state.state_dir, "chats", String(project_id), "acp.jsonl")
-    isfile(path) ||
+    io = IOBuffer()
+    write_frames(io, ChatHistory(state.db, String(project_id))) == 0 &&
         return HTTP.Response(404, ["Content-Type" => "text/plain; charset=utf-8"],
                              body = "no ACP log for project '$project_id'\n")
     return HTTP.Response(200,
         ["Content-Type"  => "text/plain; charset=utf-8",
          "Cache-Control" => "no-cache"],
-        body = read(path, String))
+        body = take!(io))
 end
 
 # /export/<pid> — download the chat as one Markdown file that is also a

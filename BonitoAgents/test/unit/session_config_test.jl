@@ -10,10 +10,11 @@
 #           "default" alias resolves to the real model (from its description
 #           headline) and a trailing "(recommended)" is stripped; `mode` reads
 #           "permissions", `thought_level` reads "effort".
-#  Part B — a server-wide "Defaults" control: `default_session_config` persisted to
-#           settings.json, choice lists sourced from the last-seen config options
-#           (`cache_config_options!` / `defaults_options`), overlaid UNDER each
-#           chat's own picks in `effective_session_config`.
+#  Part B — the home "Session defaults", per agent: `default_session_config`
+#           persisted to settings.json, choice lists sourced from each agent's
+#           last-seen config options (`cache_config_options!` /
+#           `defaults_options`), overlaid UNDER each chat's own picks in
+#           `effective_session_config`.
 
 using Test
 using BonitoAgents
@@ -116,57 +117,82 @@ end
 @testset "save_settings! / load_settings! round-trip + tolerant load" begin
     dir = mktempdir()
     st = BT.ServerState(; state_dir = dir, working_dir = mktempdir())
-    @test st.default_session_config[] == Dict{String,String}()       # empty on a fresh server
-    lock(st.lock) do
-        st.default_session_config[] = Dict("mode" => "bypassPermissions",
-                                           "model" => "sonnet", "effort" => "high")
-    end
+    @test st.default_session_config[] == Dict{String,Dict{String,String}}()   # empty on a fresh server
+    defaults = Dict("ClaudeCode" => Dict("mode" => "bypassPermissions", "model" => "opus[1m]"),
+                    "Codex" => Dict("model" => "gpt-6-astra", "effort" => "high"))
+    lock(() -> (st.default_session_config[] = defaults), st.lock)
     BT.save_settings!(st)
     @test isfile(BT.settings_file(st))
     # A fresh state over the SAME dir reloads the persisted defaults.
     st2 = BT.ServerState(; state_dir = dir, working_dir = mktempdir())
-    @test st2.default_session_config[] ==
-          Dict("mode" => "bypassPermissions", "model" => "sonnet", "effort" => "high")
+    @test st2.default_session_config[] == defaults
+    # Defaults from before they were per agent were picked from Claude's choices.
+    write(BT.settings_file(st), """{"default_session_config": {"model": "opus[1m]", "mode": "bypassPermissions"}}""")
+    st_old = BT.ServerState(; state_dir = dir, working_dir = mktempdir())
+    @test st_old.default_session_config[] ==
+          Dict("ClaudeCode" => Dict("model" => "opus[1m]", "mode" => "bypassPermissions"))
     # Corrupt settings.json → treated as "no defaults set", never throws.
     write(BT.settings_file(st), "{ this is not valid json")
     st3 = BT.ServerState(; state_dir = dir, working_dir = mktempdir())
-    @test st3.default_session_config[] == Dict{String,String}()
+    @test st3.default_session_config[] == Dict{String,Dict{String,String}}()
 end
 
-@testset "effective_session_config: hardcoded < global default < per-chat" begin
+@testset "effective_session_config: per-chat, then this agent's default, then built-in" begin
     st = BT.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
-    m0 = BT.ChatModel(st, mktempdir(); agent = BT.WorkerAgent(st, "w1", "/p"))   # no project
-    # No defaults, no project → the hardcoded base only.
+    claude = BT.AgentProviders.ClaudeCodeAgent()
+    agent() = BT.WorkerAgent(st, "w1", "/p"; provider = claude)
+    m0 = BT.ChatModel(st, mktempdir(); project_id = "unrecorded", agent = agent())
+    # No defaults, no project on record → the built-in base only, which goes to
+    # an agent only where it lists the value.
     @test BT.effective_session_config(m0) ==
-          Dict("mode" => BT.DEFAULT_PERMISSION_MODE, "effort" => BT.DEFAULT_EFFORT)
-    # Global default overlays the base (and can ADD a model, which the base lacks).
+          Dict("mode" => [(value = BT.DEFAULT_PERMISSION_MODE, listed = true)],
+               "effort" => [(value = BT.DEFAULT_EFFORT, listed = true)])
+    # This agent's default comes before the base (and can ADD a model), and goes
+    # to the agent as it is; another agent's defaults are not this one's.
     lock(st.lock) do
-        st.default_session_config[] = Dict("mode" => "bypassPermissions", "model" => "sonnet")
+        st.default_session_config[] = Dict("ClaudeCode" => Dict("mode" => "bypassPermissions", "model" => "opus[1m]"),
+                                           "Codex" => Dict("model" => "gpt-6-astra", "effort" => "low"))
     end
     c1 = BT.effective_session_config(m0)
-    @test c1["mode"]   == "bypassPermissions"        # global beats the hardcoded "default"
-    @test c1["model"]  == "sonnet"                   # global adds a model
-    @test c1["effort"] == BT.DEFAULT_EFFORT           # a key the user didn't set keeps the base
-    # A per-chat pick (project desired_config) beats the global default.
+    @test c1["mode"] == [(value = "bypassPermissions", listed = false),
+                         (value = BT.DEFAULT_PERMISSION_MODE, listed = true)]
+    @test c1["model"] == [(value = "opus[1m]", listed = false)]
+    @test c1["effort"] == [(value = BT.DEFAULT_EFFORT, listed = true)]
+    # A per-chat pick comes first, where the agent lists it.
     pid = "p1"
     proj = BT.ProjectInfo(pid, "proj", "w1", mktempdir(), "/w", BT.now(BT.UTC))
     proj.desired_config["mode"] = "plan"
     lock(st.lock) do; st.projects[] = Dict(pid => proj); end
-    m1 = BT.ChatModel(st, mktempdir(); project_id = pid, agent = BT.WorkerAgent(st, "w1", "/p"))
+    m1 = BT.ChatModel(st, mktempdir(); project_id = pid, agent = agent())
     c2 = BT.effective_session_config(m1)
-    @test c2["mode"]  == "plan"        # per-chat wins over the global "bypassPermissions"
-    @test c2["model"] == "sonnet"      # the global still applies where the chat is silent
+    @test first(c2["mode"]) == (value = "plan", listed = true)
+    @test c2["model"] == [(value = "opus[1m]", listed = false)]
+    # A Codex chat gets Codex's defaults.
+    m2 = BT.ChatModel(st, mktempdir(); project_id = "codex",
+                      agent = BT.WorkerAgent(st, "w1", "/p"; provider = BT.AgentProviders.CodexAgent()))
+    @test BT.effective_session_config(m2)["model"] == [(value = "gpt-6-astra", listed = false)]
+    @test first(BT.effective_session_config(m2)["effort"]) == (value = "low", listed = false)
 end
 
-@testset "cache_config_options! stores only ConfigOptions, keeps the last good set" begin
+@testset "cache_config_options! keeps each agent's last good set" begin
     st = BT.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
-    m = BT.ChatModel(st, mktempdir(); agent = BT.WorkerAgent(st, "w1", "/p"))
-    @test st.last_config_options[] == Any[]
+    m = BT.ChatModel(st, mktempdir(); project_id = "options",
+                     agent = BT.WorkerAgent(st, "w1", "/p"; provider = BT.AgentProviders.ClaudeCodeAgent()))
+    @test isempty(st.last_config_options[])
     BT.cache_config_options!(m, Any[real_model(), real_mode(), "non-config-kind"])
-    @test [o.id for o in st.last_config_options[] if o isa ACP.ConfigOption] == ["model", "mode"]
+    @test [o.id for o in st.last_config_options[]["ClaudeCode"]] == ["model", "mode"]
     # An optionless report does NOT clobber the last good cache (home stays usable).
     BT.cache_config_options!(m, Any["only-non-config"])
-    @test [o.id for o in st.last_config_options[] if o isa ACP.ConfigOption] == ["model", "mode"]
+    @test [o.id for o in st.last_config_options[]["ClaudeCode"]] == ["model", "mode"]
+    # Another agent's options are its own.
+    c = BT.ChatModel(st, mktempdir(); project_id = "codex",
+                     agent = BT.WorkerAgent(st, "w1", "/p"; provider = BT.AgentProviders.CodexAgent()))
+    BT.cache_config_options!(c, Any[real_effort()])
+    @test [o.id for o in st.last_config_options[]["Codex"]] == ["effort"]
+    @test [o.id for o in st.last_config_options[]["ClaudeCode"]] == ["model", "mode"]
+    # The home shows a row for each of them.
+    rows = BT.defaults_agents(st, st.last_config_options[], st.default_session_config[])
+    @test Set(BT.AgentProviders.provider_name.(rows)) ⊇ Set(["ClaudeCode", "Codex"])
 end
 
 # ── Raw-result parsing (migrated from the retired test_session_config.jl, which
@@ -266,7 +292,7 @@ end
 
 @testset "apply_config_pick! is a safe no-op without a live client" begin
     st = BT.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
-    chat = BT.ChatModel(st, mktempdir(); agent = BT.WorkerAgent(st, "w1", "/p"))
+    chat = BT.ChatModel(st, mktempdir(); project_id = "picks", agent = BT.WorkerAgent(st, "w1", "/p"))
     chat.session_meta[] = Any[ACP.parse_config_options(session_result())...]
     # No live client on the (never-started) agent → no-op, session_meta untouched.
     BT.apply_config_pick!(chat, "model", "sonnet")

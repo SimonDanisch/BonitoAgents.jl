@@ -26,9 +26,9 @@ Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 [sources]
 BonitoAgents = {path = "../BonitoAgents"}
 # BonitoBook is a transitive dep (via BonitoAgents); pin its branch at the root
-# too so resolution always honors the sd/llm-improvements tip (which allows
+# too so resolution always honors the main tip (which allows
 # Bonito 5) rather than a stale cached tree.
-BonitoBook = {rev = "sd/llm-improvements", url = "https://github.com/SimonDanisch/BonitoBook.jl.git"}
+BonitoBook = {rev = "main", url = "https://github.com/SimonDanisch/BonitoBook.jl.git"}
 BonitoMCP = {path = "../BonitoMCP"}
 BonitoWorker = {path = "../BonitoWorker"}
 

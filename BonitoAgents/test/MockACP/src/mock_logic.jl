@@ -184,12 +184,26 @@ upd(kind::AbstractString, payload::AbstractDict) = emit(Dict(
     "params"  => Dict("sessionId" => SESSION,
                       "update"    => merge(Dict("sessionUpdate" => kind), payload))))
 
-agent_chunk(text)   = upd("agent_message_chunk",
-    Dict("content" => Dict("type" => "text", "text" => text)))
-user_chunk(text)    = upd("user_message_chunk",
-    Dict("content" => Dict("type" => "text", "text" => text)))
-thought_chunk(text) = upd("agent_thought_chunk",
-    Dict("content" => Dict("type" => "text", "text" => text)))
+# `id`: the chunk's `messageId`, which claude-agent-acp puts on every piece of a
+# message (live and on replay); `nothing` sends none.
+text_chunk(kind, text, id) = upd(kind, merge(
+    Dict{String,Any}("content" => Dict("type" => "text", "text" => text)),
+    id === nothing ? Dict{String,Any}() : Dict{String,Any}("messageId" => id)))
+agent_chunk(text; id = nothing)   = text_chunk("agent_message_chunk", text, id)
+user_chunk(text; id = nothing)    = text_chunk("user_message_chunk", text, id)
+thought_chunk(text; id = nothing) = text_chunk("agent_thought_chunk", text, id)
+
+# A context compaction, as claude-agent-acp reports it to a client with the
+# `session.compaction` capability (TestKit's `compaction`).
+function compaction_update(ev::AbstractDict)
+    fields = Dict{String,Any}("compactionId" => String(get(ev, "id", "compaction-1")),
+                              "status" => String(get(ev, "status", "completed")))
+    summary = String(get(ev, "summary", ""))
+    isempty(summary) || (fields["summary"] = [Dict("type" => "text", "text" => summary)])
+    err = String(get(ev, "error", ""))
+    isempty(err) || (fields["error"] = err)
+    upd("compaction_update", fields)
+end
 tool_call(status; id = "tc1", kind = "execute", title = "mock tool",
           extra = Dict{String,Any}()) = upd("tool_call",
     merge(Dict{String,Any}(
@@ -507,6 +521,8 @@ function emit_post_event(ev::AbstractDict)
     et = String(get(ev, "type", ""))
     if et == "text"
         agent_chunk(String(ev["text"]))
+    elseif et == "compaction"
+        compaction_update(ev)       # the adapter compacting an idle session
     elseif et == "usage"
         emit_usage(ev)
     elseif et == "recorded"
@@ -546,17 +562,24 @@ function run_dispatcher_replay()
     println(sock, JSON.json(Dict("replay" => SESSION)))
     flush(sock)
     next_tool_id = 1
+    next_msg_id = 1
     while !eof(sock)
         line = try readline(sock) catch e; e isa Base.IOError || rethrow(); break end   # TestKit hung up
         isempty(line) && continue
         ev = JSON.parse(line)
         et = String(get(ev, "type", ""))
+        # Every replayed event is a whole message of its own, with its own id,
+        # as claude-agent-acp's replay sends them.
+        msg_id = "replay-msg-$(next_msg_id)"
+        next_msg_id += 1
         if et == "user"
-            user_chunk(String(ev["text"]))
+            user_chunk(String(ev["text"]); id = msg_id)
         elseif et == "text"
-            agent_chunk(String(ev["text"]))
+            agent_chunk(String(ev["text"]); id = msg_id)
         elseif et == "thought"
-            thought_chunk(String(ev["text"]))
+            thought_chunk(String(ev["text"]); id = msg_id)
+        elseif et == "compaction"
+            compaction_update(ev)
         elseif et == "tool"
             tool_call(String(get(ev, "status", "completed"));
                       id    = String(get(ev, "id", "replay-tc$(next_tool_id)")),
@@ -632,6 +655,8 @@ function run_dispatcher_prompt(prompt_id; prompt_text = LAST_PROMPT[])
             agent_chunk(String(ev["text"]))
         elseif et == "thought"
             thought_chunk(String(ev["text"]))
+        elseif et == "compaction"
+            compaction_update(ev)
         elseif et == "sub_text"
             # A SUBAGENT's prose: the same agent_message_chunk frame as
             # `text`, but tagged with the parent Task's tool_use id via

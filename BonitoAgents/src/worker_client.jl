@@ -756,7 +756,7 @@ function serve_worker_control(state::ServerState, worker_id::String, link::Worke
                     apply_harness_status!(state, worker_id, cmd)
                 elseif t == "managed_process_update"
                     managed_process_update!(state, worker_id, cmd["job"])
-                elseif t in ("list_dir_response", "make_dir_response", "ensure_dir_response",
+                elseif t in ("list_dir_response", "rule_files_response", "make_dir_response", "ensure_dir_response",
                              "stat_path_response", "read_file_range_response",
                              "list_project_files_response", "clone_repo_response",
                              "kill_file_writers_response", "git_diff_response",
@@ -1548,9 +1548,9 @@ end
 
 Re-derive `p.title` for every project on `worker_id` whose saved title would
 change under the current `meaningful_title` (wrapper leakage from an older
-filter). For each broken title we try the original prompt from `chat.md`
-first — that's almost always the best source. If chat.md is missing or its
-first prompt also reduces to nothing, we fall back to the cleaned version
+filter). For each broken title we try the chat's first prompt from its
+history first — that's almost always the best source. If there is none or it
+also reduces to nothing, we fall back to the cleaned version
 of the saved title; that's still better than leaving the leak.
 
 Returns the number of titles touched. Idempotent — running it twice on the
@@ -1578,12 +1578,11 @@ function refresh_broken_titles!(state::ServerState, worker_id::AbstractString)
             # Prefer the original prompt — re-running the filter against the
             # raw first user message recovers any prose the old truncation
             # dropped on the floor.
-            chat_dir = chat_storage_dir(state, pid, p.server_path)
-            raw = first_user_prompt(chat_dir)
+            raw = first_user_text(ChatHistory(state.db, pid))
             new_title = raw === nothing ? nothing : meaningful_title(provider, raw)
             # Fall back to cleaning the saved title in place — strictly an
-            # improvement over the leaked form even when chat.md isn't
-            # available (cwd moved, project imported, …).
+            # improvement over the leaked form even when the chat has no
+            # history here (project imported, …).
             new_title === nothing && (new_title = meaningful_title(provider, p.title[]))
             # Nothing usable anywhere: back to the default, so the next real
             # prompt can title it cleanly.

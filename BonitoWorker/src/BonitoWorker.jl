@@ -1722,6 +1722,99 @@ function kill_proc!(proc)
     return nothing
 end
 
+# The rule files a chat's agent is told, as this worker has them.
+"""
+    read_rule_file(path; max_bytes = 16_384) -> Dict
+
+A rule file as `{file, text, truncated}`, cut at `max_bytes` (never inside a
+character); `file` is the file's name.
+"""
+function read_rule_file(path::AbstractString; max_bytes::Int = 16_384)
+    bytes = open(io -> read(io, max_bytes + 1), path)
+    kept = bytes[1:min(end, max_bytes)]
+    # A cut mid-character leaves a partial character at the end.
+    while !isempty(kept) && !isvalid(String(copy(kept)))
+        pop!(kept)
+    end
+    return Dict{String,Any}("file" => basename(path), "text" => String(kept),
+                            "truncated" => length(bytes) > max_bytes)
+end
+
+# A folder's rule file: its `AGENTS.md`, else its `CLAUDE.md`, or `nothing`.
+function folder_rule_file(dir::AbstractString; max_bytes::Int = 16_384)
+    i = findfirst(f -> isfile(joinpath(dir, f)), ("AGENTS.md", "CLAUDE.md"))
+    i === nothing && return nothing
+    return read_rule_file(joinpath(dir, ("AGENTS.md", "CLAUDE.md")[i]); max_bytes)
+end
+
+"""
+    rule_files(root; max_bytes = 16_384) -> Vector{Dict}
+
+The rule file of every package the project at `root` develops in `dev/`:
+`dev/<package>/AGENTS.md`, else its `CLAUDE.md`, each cut at `max_bytes`, as
+`{package, file, text, truncated}`. None for a project without `dev/`.
+"""
+function rule_files(root::AbstractString; max_bytes::Int = 16_384)
+    dev = joinpath(root, "dev")
+    files = Dict{String,Any}[]
+    isdir(dev) || return files
+    for package in sort!(readdir(dev))
+        isdir(joinpath(dev, package)) || continue
+        f = folder_rule_file(joinpath(dev, package); max_bytes)
+        f === nothing && continue
+        f["package"] = package
+        push!(files, f)
+    end
+    return files
+end
+
+"""
+    home_rule_file(; max_bytes = 16_384) -> Union{Dict,Nothing}
+
+Claude Code's global instructions on this machine, `~/.claude/CLAUDE.md` (in
+`CLAUDE_CONFIG_DIR` when that is set), or `nothing`. BonitoAgents takes them once
+as the user's rules: its Claude sessions load nothing from `~/.claude`.
+"""
+function home_rule_file(; max_bytes::Int = 16_384)
+    path = joinpath(get(ENV, "CLAUDE_CONFIG_DIR", joinpath(homedir(), ".claude")), "CLAUDE.md")
+    return isfile(path) ? read_rule_file(path; max_bytes) : nothing
+end
+
+"""
+Respond to `{type:"rule_files", request_id, root}` with the rule files the server
+puts into the instructions of the chat's agent when its session starts:
+
+    {type: "rule_files_response", request_id,
+     files: [{package, file, text, truncated}, …],   # rule_files(root)
+     folder: {file, text, truncated},                # the project's own; absent without one
+     home: {file, text, truncated}}                  # home_rule_file(); absent without one
+
+A file that cannot be read: `{type: "rule_files_response", request_id, error}`.
+"""
+function handle_rule_files(ws, cmd::AbstractDict)
+    request_id = String(get(cmd, "request_id", ""))
+    response = try
+        root = String(get(cmd, "root", ""))
+        r = Dict{String,Any}("type" => "rule_files_response", "request_id" => request_id,
+                             "files" => rule_files(root))
+        folder = folder_rule_file(root)
+        folder === nothing || (r["folder"] = folder)
+        home = home_rule_file()
+        home === nothing || (r["home"] = home)
+        r
+    catch e
+        e isa Base.IOError || e isa SystemError || rethrow()
+        Dict{String,Any}("type" => "rule_files_response", "request_id" => request_id,
+                         "error" => sprint(showerror, e))
+    end
+    try
+        send_control(ws, response)
+    catch e
+        @warn "rule_files response failed" exception = e
+    end
+    return nothing
+end
+
 # Filesystem listing RPC
 """
 Respond to `{type:"list_dir", request_id, path}` — used by the dashboard's

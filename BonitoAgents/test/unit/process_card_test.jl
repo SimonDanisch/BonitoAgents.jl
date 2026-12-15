@@ -69,7 +69,7 @@
         m = finished(job(), action = "wait", id = "build-1")
         @test BT.process_title(m) == "Wait for Build docs"
         @test BT.snap_title(m, "whatever the agent calls it") == "Wait for Build docs"
-        # chat.md keeps a title on one line between backticks.
+        # A title is kept on one line, without backticks.
         @test BT.process_title(card(action = "start", id = "x", label = "a `b`\n  c")) == "Start a b c"
         long = BT.process_title(card(action = "start", id = "x", argv = ["sh", "-c", repeat("echo hi; ", 100)]))
         @test length(long) == 120 && endswith(long, "…")
@@ -114,9 +114,8 @@
     p = BT.ProjectInfo("pc1", "Card Test", "w1", root, root, BT.now(BT.UTC))
     state.projects[][p.id] = p
     model = BT.ChatModel(state, root; project_id = p.id, agent = BT.WorkerAgent(state, "w1", root))
-    stored(id, raw, content) = open(BT.tool_file(model.chat_dir, id), "w") do io
-        JSON.print(io, Dict("content" => Any[BT.tool_content_to_dict(c) for c in content], "rawInput" => raw))
-    end
+    stored(id, raw, content) = BT.store_tool!(model.history, id,
+        Dict("content" => Any[BT.tool_content_to_dict(c) for c in content], "rawInput" => raw))
 
     @testset "the body never goes through markdown" begin
         render(m, content) = BT.render_tool_content(state, m, content, p.id)
@@ -223,43 +222,43 @@
             for m in BT.load_history(model.chat_session)
                 m isa BT.ToolMsg && BT.tool_id(m) == id && return m
             end
-            error("no tool $id in chat.md")
+            error("no tool $id in the history")
         end
 
-        # Written by this card: title, summary and pill are in chat.md.
+        # Written by this card: title, summary and pill are in the history.
         live = finished(job(status = "failed", exitcode = 3), action = "wait", id = "build-1")
         live.message.id = "fresh"
         live.message.title = BT.process_title(live)
         live.message.summary = BT.process_summary(live, Any[])
-        BT.append_tool(model.chat_session, live)
+        BT.append_block(model.chat_session, live)
         m = reopened("fresh")
         @test m isa BT.ProcessToolMsg
         @test BT.tool_title(m) == "Wait for Build docs"
         @test BT.tool_summary(m) == "failed · exit 3 · 2.5 s"
         @test BT.tool_status(m) == "failed"
-        # Its files are gone (an old chat, a moved folder): what chat.md says stands.
-        d = BT.tool_header_dict(m, model.chat_dir)
+        # Its body is not kept (an old chat): what the transcript says stands.
+        d = BT.tool_header_dict(m, model.history)
         @test d["title"] == "Wait for Build docs" && d["status"] == "failed" && d["tool"] == "bt_process"
 
         # Written before this card: a bare name and a byte count on a green pill. The
-        # call and the result beside the chat give the real ones back.
+        # call and the result kept in the history give the real ones back.
         old = BT.GenericMCPToolMsg(message("old", "", "bt_process", "completed", "33 lines · 2639 bytes"), "btworker", "bt_process")
-        BT.append_tool(model.chat_session, old)
+        BT.append_block(model.chat_session, old)
         stored("old", Dict("action" => "status", "id" => "build-1"), reply(job(status = "failed", exitcode = 1)))
         m = reopened("old")
         @test m isa BT.ProcessToolMsg
         m.message.chat = model
-        d = BT.tool_header_dict(m, model.chat_dir)
+        d = BT.tool_header_dict(m, model.history)
         @test d["title"] == "Check Build docs"
         @test d["summary"] == "failed · exit 1 · 2.5 s"
         @test d["status"] == "failed"
 
-        BT.append_tool(model.chat_session, BT.JsonToolMsg(message("js", "", "bt_dev_memory", "completed", "3 lines"), "btworker", "bt_dev_memory"))
+        BT.append_block(model.chat_session, BT.JsonToolMsg(message("js", "", "bt_dev_memory", "completed", "3 lines"), "btworker", "bt_dev_memory"))
         @test reopened("js") isa BT.JsonToolMsg
         @test BT.tool_title(reopened("js")) == "bt_dev_memory"
 
         # A live result needs its worker: an eval still comes back generic.
-        BT.append_tool(model.chat_session, BT.JuliaEvalToolMsg(message("ev", "", "bt_julia_eval", "completed", ""), "btworker"))
+        BT.append_block(model.chat_session, BT.JuliaEvalToolMsg(message("ev", "", "bt_julia_eval", "completed", ""), "btworker"))
         @test reopened("ev") isa BT.GenericToolMsg
     end
 end

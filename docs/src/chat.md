@@ -122,8 +122,8 @@ change in the monorepo.
 **Export as Markdown** in the chat's ⋯ menu downloads the whole conversation as
 one clean, self-contained `.md` file: user and assistant messages, reasoning,
 todo lists, and every tool call with its full output, commands and diffs in
-fenced blocks. Unlike the chat's own `chat.md` on disk (a compact reload
-format with summarized tool bodies), this is meant to be read or shared as is.
+fenced blocks. Unlike the transcript the server keeps for reloading the chat
+(with summarized tool bodies), this is meant to be read or shared as is.
 Files and images are referenced by path rather than embedded; each such path
 is marked ⚠️, and the header says why: it is the file as it is *now*, which may
 have changed since that point in the chat.
@@ -179,10 +179,16 @@ meter (tokens used of the window, percent, cost so far; it turns amber past
 three quarters and red past nine tenths), the model, permissions and effort
 pickers, and the agent provider. Everything you *do* to a chat lives in the
 **⋯ menu** next to them: *Review changes*, *Continue on* another worker,
-*Compact*, *Restart session* and *Debug BonitoAgents*. Admins also find two
+*Compact*, *Restart session*, *Rules* and *Debug BonitoAgents*. *Rules* edits the
+rules of every chat in this project folder and your own, and shows exactly what
+this chat's agent is told, including the `AGENTS.md` (else `CLAUDE.md`) of each
+package the project develops in `dev/`. Admins also find two
 switches there, both off by default: *Remote julia* (may this chat's agent run
 Julia and copy folders on other workers, see the tools page) and *Dev mode*
-(see the development page). The strip itself stays what you read and set, so a
+(see the development page). Every user finds three more, also off by default:
+*Chat messaging* (`bt_chat`), *Search other chats* (may this chat's agent search
+your other chats with `bt_history`; its own history it can always read) and
+*Private history* (keep this chat out of other chats' searches). The strip itself stays what you read and set, so a
 verb never sits among the pickers looking like another setting.
 Long-running actions report in the muted status line left of the controls;
 outcomes arrive as a toast. When the agent session dies, a red **Session
@@ -205,7 +211,13 @@ ended · Reconnect** chip appears next to the title.
   Codex's usage limit, counts as a failed turn and shows as a **Provider error**
   notice. A turn that only compacts the conversation does not count as work.
 - **Compact** (⋯ menu) asks the agent to summarize the conversation so far into
-  a fresh context, after which the transcript reconciles cleanly.
+  a fresh context. The chat keeps every message; the summary shows as one
+  collapsed line.
+- **Sync with outside work** (⋯ menu) is for a session that was continued
+  outside BonitoAgents (in the agent's own app, or on another server). It
+  restarts the session and adds what the agent has after this chat's newest
+  messages, under a note that says so. It only adds: the chat keeps its own
+  record and never takes the agent's in its place.
 - **Continue on** (⋯ menu) opens a new chat on another worker with the project's
   files and the agent's memory; this chat stays as it is. See the workers page.
 - **Background tasks** (long test runs, builds) stay pinned to the taskbar

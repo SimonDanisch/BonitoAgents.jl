@@ -76,7 +76,7 @@ newstate() = BT.ServerState(; state_dir = mktempdir(),
         snap = (; content = ref)
 
         captioned = card("cap", Dict("path" => "/p/out/loss.png", "title" => "  Loss after\n200 `epochs`  "))
-        @test captioned.caption == "Loss after 200 epochs"      # one line, no backticks: chat.md keeps it
+        @test captioned.caption == "Loss after 200 epochs"      # one line, no backticks: the history keeps it
         @test BT.snap_title(captioned, "mcp__btworker__bt_show") == "Loss after 200 epochs"
         @test BT.snap_summary(captioned, snap) == "loss.png · 48.2KB"
 
@@ -87,11 +87,11 @@ newstate() = BT.ServerState(; state_dir = mktempdir(),
         @test BT.snap_title(card("early", Dict{String,Any}()), "") == "bt_show"
 
         # The header: the title, and the path its tooltip and link carry.
-        chat_dir = mktempdir()
-        BT.persist_tool_content!(chat_dir, ACP.MCPCall("cap", "other", "mcp__btworker__bt_show", "completed",
+        history = BT.ChatHistory(BT.ServerDB(joinpath(mktempdir(), "bonitoagents.sqlite")), "show")
+        BT.persist_tool_content!(history, ACP.MCPCall("cap", "other", "mcp__btworker__bt_show", "completed",
             ref, ACP.MessageStream{ACP.ToolCall}(), "btworker", "bt_show",
             Dict{String,Any}("path" => "/p/out/loss.png", "title" => "Loss after 200 epochs")))
-        d = BT.tool_header_dict(captioned, chat_dir)
+        d = BT.tool_header_dict(captioned, history)
         @test d["title"] == "Loss after 200 epochs"
         @test d["edit_path"] == "/p/out/loss.png"
         @test d["tool"] == "bt_show"                             # the filter still knows it
@@ -293,20 +293,20 @@ newstate() = BT.ServerState(; state_dir = mktempdir(),
         # tool_header_dict flags a bt_show tool for auto-expand (its persisted
         # content carries a `shown:` ref); a normal tool gets no expand flag.
         ACP = BonitoAgents.AgentClientProtocol
-        chat_dir = mktempdir()
+        history = BT.ChatHistory(BT.ServerDB(joinpath(mktempdir(), "bonitoagents.sqlite")), "show")
         showtc = ACP.GenericTool("tid", "other", "bt_show", "completed",
                                   ACP.ToolContent[ACP.TextContent("shown: /x/v.mp4 (video/mp4, 1MB)")],
                                   ACP.MessageStream{ACP.ToolCall}())
-        BT.persist_tool_content!(chat_dir, showtc)
+        BT.persist_tool_content!(history, showtc)
         @test BT.tool_header_dict(BT.GenericToolMsg(BT.Message("tid","other","","bt_show","completed","",
-                                                     0.0, 0.0, nothing)), chat_dir)["expand"] == true
+                                                     0.0, 0.0, nothing)), history)["expand"] == true
 
         readtc = ACP.GenericTool("tid2", "read", "cat", "completed",
                                   ACP.ToolContent[ACP.TextContent("plain file contents")],
                                   ACP.MessageStream{ACP.ToolCall}())
-        BT.persist_tool_content!(chat_dir, readtc)
+        BT.persist_tool_content!(history, readtc)
         @test !haskey(BT.tool_header_dict(BT.GenericToolMsg(BT.Message("tid2","read","","cat","completed","",
-                                                              0.0, 0.0, nothing)), chat_dir), "expand")
+                                                              0.0, 0.0, nothing)), history), "expand")
     end
 
     @testset "show_mime on the wire (native-image toggle)" begin
@@ -320,13 +320,13 @@ newstate() = BT.ServerState(; state_dir = mktempdir(),
 
         # tool_header_dict ships show_mime alongside expand for image shows.
         ACP = BonitoAgents.AgentClientProtocol
-        chat_dir = mktempdir()
+        history = BT.ChatHistory(BT.ServerDB(joinpath(mktempdir(), "bonitoagents.sqlite")), "show")
         imgtc = ACP.GenericTool("img1", "other", "bt_show", "completed",
                                  ACP.ToolContent[ACP.TextContent("shown: /p/plot.png (image/png, 34 KB)")],
                                  ACP.MessageStream{ACP.ToolCall}())
-        BT.persist_tool_content!(chat_dir, imgtc)
+        BT.persist_tool_content!(history, imgtc)
         d = BT.tool_header_dict(BT.GenericToolMsg(BT.Message("img1","other","","bt_show","completed","",
-                                                   0.0, 0.0, nothing)), chat_dir)
+                                                   0.0, 0.0, nothing)), history)
         @test d["expand"] == true
         @test d["show_mime"] == "image/png"
 
@@ -334,18 +334,18 @@ newstate() = BT.ServerState(; state_dir = mktempdir(),
         plaintc = ACP.GenericTool("p1", "read", "cat", "completed",
                                    ACP.ToolContent[ACP.TextContent("file contents")],
                                    ACP.MessageStream{ACP.ToolCall}())
-        BT.persist_tool_content!(chat_dir, plaintc)
+        BT.persist_tool_content!(history, plaintc)
         @test !haskey(BT.tool_header_dict(BT.GenericToolMsg(BT.Message("p1","read","","cat","completed","",
-                                                              0.0, 0.0, nothing)), chat_dir), "show_mime")
+                                                              0.0, 0.0, nothing)), history), "show_mime")
 
         # Inline image content (e.g. Read on a PNG) ships its mime too —
         # but does NOT auto-expand (that's bt_show's behavior only).
         imgread = ACP.GenericTool("r1", "read", "Read x.png", "completed",
                                    ACP.ToolContent[ACP.ImageContent("aGk=", "image/png")],
                                    ACP.MessageStream{ACP.ToolCall}())
-        BT.persist_tool_content!(chat_dir, imgread)
+        BT.persist_tool_content!(history, imgread)
         d2 = BT.tool_header_dict(BT.GenericToolMsg(BT.Message("r1","read","","Read x.png","completed","",
-                                                    0.0, 0.0, nothing)), chat_dir)
+                                                    0.0, 0.0, nothing)), history)
         @test d2["show_mime"] == "image/png"
         @test !haskey(d2, "expand")
 
