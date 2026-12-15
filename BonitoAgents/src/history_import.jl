@@ -265,26 +265,39 @@ end
     merge_turns(x, y) -> Vector{ImportTurn}
 
 All turns of `x`, and the turns of `y` that `x` lacks, in order. A turn of `y`
-whose user message lines up with one of `x` (`align` over their `keys`) is the
-same turn and `x`'s is kept. One that lines up with none goes after the turn of
-`x` the turn before it lined up with, among the turns of `x` that line up with
-nothing by time.
+whose user messages all line up with ones of `x` (`align` over their `keys`) is
+the same turn and `x`'s is kept. One that lines up with none goes after the turn
+of `x` the turn before it lined up with, among the turns of `x` that line up
+with nothing by time.
+
+A turn of `y` that lines up only in part ("q1", interrupted, "q2" where `x` has
+just "q1") has something `x` lacks, so it is kept whole: in place of the turn of
+`x` when that one is all inside it, else right after it.
 """
 function merge_turns(x::Vector{ImportTurn}, y::Vector{ImportTurn})
     isempty(y) && return x
     ex = [(t, k) for (t, turn) in enumerate(x) for k in turn.keys]
     ey = [(t, k) for (t, turn) in enumerate(y) for k in turn.keys]
-    matched = Dict{Int,Int}()                 # turn of y => the last turn of x it lines up with
-    xmatched = falses(length(x))
+    xs_of = [Int[] for _ in y]                # turns of x each turn of y lines up with, one per key
+    ys_of = [Int[] for _ in x]
     for (i, j) in align(last.(ex), last.(ey))
-        matched[first(ey[j])] = first(ex[i])
-        xmatched[first(ex[i])] = true
+        push!(xs_of[first(ey[j])], first(ex[i]))
+        push!(ys_of[first(ex[i])], first(ey[j]))
     end
+    kept = copy(x)                            # what goes out in place of each turn of x
     after = [ImportTurn[] for _ in 0:length(x)]   # after[t + 1]: the turns of y that go after x[t]
     slot = 0
     for (t, turn) in enumerate(y)
-        if haskey(matched, t)
-            slot = max(slot, matched[t])
+        xt = xs_of[t]
+        if isempty(xt)
+            push!(after[slot + 1], turn)
+            continue
+        end
+        slot = max(slot, maximum(xt))
+        length(xt) == length(turn.keys) && continue
+        s = first(xt)
+        if all(==(s), xt) && length(ys_of[s]) == length(x[s].keys) && all(==(t), ys_of[s])
+            kept[s] = turn
         else
             push!(after[slot + 1], turn)
         end
@@ -292,7 +305,7 @@ function merge_turns(x::Vector{ImportTurn}, y::Vector{ImportTurn})
     out = ImportTurn[]
     waiting = copy(after[1])
     for (t, turn) in enumerate(x)
-        if xmatched[t]
+        if !isempty(ys_of[t])
             append!(out, waiting)
             empty!(waiting)
         else
@@ -301,7 +314,7 @@ function merge_turns(x::Vector{ImportTurn}, y::Vector{ImportTurn})
                 push!(out, popfirst!(waiting))
             end
         end
-        push!(out, turn)
+        push!(out, kept[t])
         append!(waiting, after[t + 1])
     end
     append!(out, waiting)

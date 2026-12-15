@@ -127,6 +127,40 @@ texts(h) = [(r.kind, r.kind == "tool" ? r.ref : r.text) for r in BA.message_rows
     end
 end
 
+# On the Mini a background task's notice was lost: chat.md had it joined to the
+# prompt it interrupted, the backup had only that prompt, and the two counted as
+# the same turn, so the backup's version was kept.
+@testset "a turn that lines up only in part is kept whole" begin
+    turn(keys...; ts = "") = BA.ImportTurn(collect(String, keys), ts, Tuple{String,BA.MessageRow}[], 1:0)
+    keys_of(turns) = [t.keys for t in turns]
+    # The other side's turn is all inside it: it takes that turn's place.
+    @test keys_of(BA.merge_turns([turn("a"), turn("b")], [turn("a", "notice"), turn("b")])) ==
+          [["a", "notice"], ["b"]]
+    # Not all inside it: it comes right after, so nothing is lost twice over.
+    merged = BA.merge_turns([turn("a", "c"), turn("d")], [turn("a", "notice"), turn("c"), turn("d")])
+    @test keys_of(merged) == [["a", "c"], ["a", "notice"], ["d"]]
+    # Turns that line up completely are unchanged: x's version stays.
+    x = [turn("q6", "q7"; ts = "x")]
+    @test only(BA.merge_turns(x, [turn("q6"), turn("q7")])).ts == "x"
+
+    # The same through chat.md and its backup.
+    mktempdir() do state_dir
+        dir = joinpath(state_dir, "chats", "notice")
+        mkpath(dir)
+        write(joinpath(dir, "chat.md.bak"), chat_md(
+            ("user", "2026-11-01T10:00:00", "q1"), ("assistant", "2026-11-01T10:00:01", "a1")))
+        write(joinpath(dir, "chat.md"), chat_md(
+            ("user", "2026-11-01T10:00:00", "q1[Request interrupted by user]<task-notification>done</task-notification>"),
+            ("assistant", "2026-11-01T10:00:02", "a2")))
+        db = BA.ServerDB(joinpath(state_dir, "bonitoagents.sqlite"))
+        BA.import_chat_dirs!(db, joinpath(state_dir, "chats"); now = DateTime(2026, 11, 2))
+        h = BA.ChatHistory(db, "notice")
+        @test [k for r in BA.message_rows(h) if r.kind == "user" for k in BA.turn_keys(r.text)] ==
+              ["q1", "<task-notification>done</task-notification>"]
+        close(db)
+    end
+end
+
 @testset "old frames stay out, old tool bodies come in trimmed" begin
     mktempdir() do state_dir
         dir = joinpath(state_dir, "chats", "old")
