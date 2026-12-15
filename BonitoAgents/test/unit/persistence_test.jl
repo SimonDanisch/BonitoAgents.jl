@@ -258,22 +258,27 @@ end
         write(joinpath(chat_dir, "tools", "tool-1.run.json"), """{"content":[]}""")
         # The last line was cut off by a server that was killed mid-write.
         write(joinpath(chat_dir, "acp.jsonl"),
-              """{"ts":"2026-11-01T10:00:01.000Z","dir":"out","msg":{"method":"session/prompt"}}\n""" *
+              """{"ts":"2026-11-01T10:00:01.000Z","dir":"out","msg":{"method":"session/prompt",""" *
+              """"id":1,"params":{"prompt":[{"type":"text","text":"find the jail work"}]}}}\n""" *
               """{"ts":"2026-11-01T10:00:02.000Z","dir":"in","msg":{"method":"session/upd""")
         # A folder without a transcript is not a chat to import.
         mkpath(joinpath(state_dir, "chats", "empty"))
 
         db = BA.ServerDB(joinpath(state_dir, "bonitoagents.sqlite"))
-        counts = @test_logs (:warn, r"not JSON") match_mode = :any BA.import_chat_dirs!(db, joinpath(state_dir, "chats"))
-        @test counts == (chats = 1, messages = 8, tools = 2, frames = 1)
+        counts = @test_logs (:warn, r"cut off") match_mode = :any BA.import_chat_dirs!(db,
+            joinpath(state_dir, "chats"); now = DateTime(2026, 11, 2))
+        # The prompt in the raw log is chat.md's first message: nothing to add.
+        @test counts == (chats = 1, messages = 7, tools = 2, frames = 1, from_backup = 0, from_log = 0)
 
         h = BA.ChatHistory(db, "old1")
         s = BA.load_session(h, "/proj")
         @test s.session_id == "sid-old"
         @test s.created == DateTime(2026, 11, 1, 10, 0, 0, 500)
         msgs = BA.load_history(s)
+        # The note that a resume rebuilt the history is left out: the import
+        # puts back what the rebuild lost (`unit:history_import`).
         @test map(typeof, msgs) == [BA.UserMsg, BA.ThoughtMsg, BA.GenericToolMsg, BA.ReadToolMsg,
-                                    BA.AgentMsg, BA.TodoListMsg, BA.SummaryMsg, BA.NoteMsg]
+                                    BA.AgentMsg, BA.TodoListMsg, BA.SummaryMsg]
         @test msgs[1].text == "find the jail work"
         @test msgs[2].id == "th-1"
         @test BA.tool_title(msgs[3]) == "ls -la"
@@ -282,9 +287,7 @@ end
         @test BA.tool_id(msgs[4]) == "tool-2"            # the three-part title from before the key
         @test msgs[5].text == "## Found\n\nIt is on Bosgame."
         @test [(e.content, e.status) for e in msgs[6].entries] == [("look", "completed"), ("merge", "pending")]
-        # Old chat.md wrote the reload note as a summary block too.
         @test msgs[7].text == "compacted"
-        @test startswith(msgs[8].text, "History reloaded")
         @test BA.stored_raw_input(h, "tool-1")["command"] == "ls -la"
         @test BA.tool_body(h, "tool-1"; part = "run")["content"] == Any[]
         # Blocks keep their own times; the ones without one take the time before.
@@ -296,8 +299,8 @@ end
         # Imported once: a second start finds the row and leaves the chat alone,
         # and the files stay for the version before.
         BA.append_block(s, BA.UserMsg("new message"))
-        @test BA.import_chat_dirs!(db, joinpath(state_dir, "chats")) == (chats = 0, messages = 0, tools = 0, frames = 0)
-        @test length(BA.load_history(h)) == 9
+        @test BA.import_chat_dirs!(db, joinpath(state_dir, "chats")).chats == 0
+        @test length(BA.load_history(h)) == 8
         @test isfile(joinpath(chat_dir, "chat.md"))
         close(db)
 

@@ -78,6 +78,13 @@ tool_content_to_dict(c::AgentClientProtocol.ResourceLink) = Dict{String,Any}(
         "type" => "resource_link", "name" => c.name, "uri" => c.uri))
 
 function persist_tool_content!(history::ChatHistory, tc::AgentClientProtocol.ToolCall)
+    d = tool_body_dict(tc)
+    d === nothing || store_tool!(history, tc.id, d)
+    return nothing
+end
+
+# What `persist_tool_content!` keeps of a tool call, `nothing` without content.
+function tool_body_dict(tc::AgentClientProtocol.ToolCall)
     isempty(tc.content) && return nothing
     d = Dict{String,Any}("content" => [tool_content_to_dict(c) for c in tc.content])
     # The call's arguments (for the variants that keep them): claude's
@@ -91,8 +98,7 @@ function persist_tool_content!(history::ChatHistory, tc::AgentClientProtocol.Too
     # again names (`revive_subagent!`).
     resp = tool_response_of(tc)
     resp === nothing || (d["toolResponse"] = resp)
-    store_tool!(history, tc.id, d)
-    return nothing
+    return d
 end
 
 raw_input_of(::AgentClientProtocol.ToolCall)      = nothing

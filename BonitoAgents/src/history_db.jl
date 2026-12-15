@@ -10,8 +10,11 @@
 #                    plan and summary messages. A reload rebuilds the chat from it.
 #   messages_fts     full-text index over the messages' titles and text
 #   tools            a tool call's body (part `call`: content, arguments,
-#                    response) and an eval run's final content (part `run`)
-#   frames           every ACP frame in both directions, verbatim
+#                    response) and an eval run's final content (part `run`),
+#                    with when it was stored and whether `trim_history!` has
+#                    trimmed it
+#   frames           every ACP frame in both directions, verbatim (the raw
+#                    agent log)
 #   rule_docs        the rules agents get, one markdown text per scope: the
 #                    server's, a user's, a project folder's (rules.jl)
 #   rule_proposals   rules agents proposed (`bt_rules`) and what the user decided
@@ -19,6 +22,9 @@
 # Messages and tool bodies commit when they are written: a reload right after
 # must find them. Frames come per streamed chunk and wait in a buffer for their
 # batch (`flush_frames!`), a fraction of a second.
+#
+# Messages are kept for good. Tool bodies and frames are mostly images and long
+# outputs: `trim_history!` cuts old tool bodies down and deletes old frames.
 
 import SQLite, DBInterface, Tables
 
@@ -97,7 +103,24 @@ parse_history_time(s::AbstractString) = DateTime(s, dateformat"yyyy-mm-dd\THH:MM
 # below the existing ones and bumps the number.
 function create_schema!(db::SQLite.DB)
     version = only(query(r -> Int(r.user_version), db, "PRAGMA user_version"))
-    version >= 1 && return nothing
+    version < 1 && create_schema_v1!(db)
+    version < 2 && SQLite.transaction(db) do
+        # When a tool body was stored, for `trim_history!`. Bodies from before
+        # count as stored now: nothing of them is cut before its time.
+        exec!(db, "ALTER TABLE tools ADD COLUMN ts TEXT NOT NULL DEFAULT ''")
+        exec!(db, "ALTER TABLE tools ADD COLUMN trimmed INTEGER NOT NULL DEFAULT 0")
+        exec!(db, "UPDATE tools SET ts = ?", (history_time(),))
+        exec!(db, "CREATE INDEX tools_untrimmed ON tools(ts) WHERE trimmed = 0")
+        exec!(db, "CREATE INDEX frames_ts ON frames(ts)")
+        exec!(db, "PRAGMA user_version = 2")
+    end
+    return nothing
+end
+
+function create_schema_v1!(db::SQLite.DB)
+    # Pages freed by `trim_history!` go back to the file system
+    # (`PRAGMA incremental_vacuum`). Only takes effect before the first table.
+    exec!(db, "PRAGMA auto_vacuum = INCREMENTAL")
     message_columns = """
         chat TEXT NOT NULL, ts TEXT NOT NULL,
         kind TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL,
@@ -272,12 +295,14 @@ content.
 """
 function store_tool!(h::ChatHistory, id::AbstractString, body::AbstractDict;
                      part::AbstractString = "call")
-    @lock h.db.lock exec!(h.db.db,
-        """INSERT INTO tools (chat, id, part, body) VALUES (?, ?, ?, ?)
-           ON CONFLICT (chat, id, part) DO UPDATE SET body = excluded.body""",
-        (h.chat, id, part, JSON.json(body)))
+    @lock h.db.lock exec!(h.db.db, UPSERT_TOOL_SQL, (h.chat, id, part, JSON.json(body), history_time(), 0))
     return nothing
 end
+
+const UPSERT_TOOL_SQL = """
+    INSERT INTO tools (chat, id, part, body, ts, trimmed) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (chat, id, part) DO UPDATE SET
+        body = excluded.body, ts = excluded.ts, trimmed = excluded.trimmed"""
 
 "The tool body `store_tool!` kept, parsed, or `nothing`."
 function tool_body(h::ChatHistory, id::AbstractString; part::AbstractString = "call")
@@ -360,3 +385,69 @@ function chats_with_frames(h::ServerDB)
     flush_frames!(h)
     return @lock h.lock query(r -> String(r.chat), h.db, "SELECT DISTINCT chat FROM frames ORDER BY chat")
 end
+
+# ── Trimming ─────────────────────────────────────────────────────────────────
+
+"""
+    trim_history!(db; now, frames_for = Day(14), tools_for = Day(30), max_text = 16384)
+
+Keep the database from growing without end. Messages are all kept. Frames older
+than `frames_for` are deleted. A tool body older than `tools_for` loses its
+images, and its texts are cut to `max_text` bytes (`trim_tool_body`), once.
+Returns how many frames were deleted and tool bodies trimmed.
+"""
+function trim_history!(db::ServerDB; now::DateTime = Dates.now(UTC), frames_for::Period = Day(14),
+                       tools_for::Period = Day(30), max_text::Int = 16384, batch::Int = 200)
+    flush_frames!(db)
+    frames = @lock db.lock begin
+        exec!(db.db, "DELETE FROM frames WHERE ts < ?", (history_time(now - frames_for),))
+        only(query(r -> Int(r.n), db.db, "SELECT changes() AS n"))
+    end
+    tools = 0
+    cutoff = history_time(now - tools_for)
+    while true
+        # In batches, so a first run over months of bodies doesn't hold the
+        # database from everyone else.
+        n = @lock db.lock begin
+            rows = query(r -> (String(r.chat), String(r.id), String(r.part), String(r.body)), db.db,
+                "SELECT chat, id, part, body FROM tools WHERE trimmed = 0 AND ts < ? LIMIT ?",
+                (cutoff, batch))
+            SQLite.transaction(db.db) do
+                stmt = DBInterface.prepare(db.db,
+                    "UPDATE tools SET body = ?, trimmed = 1 WHERE chat = ? AND id = ? AND part = ?")
+                foreach(((chat, id, part, body),) ->
+                            exec!(stmt, (trim_tool_body(body; max_text), chat, id, part)), rows)
+                DBInterface.close!(stmt)
+            end
+            length(rows)
+        end
+        tools += n
+        n < batch && break
+    end
+    @lock db.lock exec!(db.db, "PRAGMA incremental_vacuum")
+    (frames > 0 || tools > 0) && @info "trimmed the history" frames tools
+    return (; frames, tools)
+end
+
+"""
+    trim_tool_body(body::AbstractString; max_text = 16384) -> String
+
+A stored tool body (JSON) without its images, each replaced by a short text
+saying so, and with every text longer than `max_text` bytes cut, ending in a
+note saying so.
+"""
+trim_tool_body(body::AbstractString; max_text::Int = 16384) =
+    JSON.json(trimmed_value(JSON.parse(body), max_text))
+
+function trimmed_value(d::AbstractDict, max_text::Int)
+    get(d, "type", nothing) == "image" && haskey(d, "data") &&
+        return Dict{String,Any}("type" => "text", "text" => "(image removed to save space)")
+    return Dict{String,Any}(k => trimmed_value(v, max_text) for (k, v) in d)
+end
+trimmed_value(v::AbstractVector, max_text::Int) = Any[trimmed_value(x, max_text) for x in v]
+function trimmed_value(s::AbstractString, max_text::Int)
+    ncodeunits(s) <= max_text && return s
+    # Whole characters only: the last one that ends within `max_text` bytes.
+    return s[1:prevind(s, thisind(s, max_text + 1))] * "\n… (cut to save space)"
+end
+trimmed_value(x, ::Int) = x

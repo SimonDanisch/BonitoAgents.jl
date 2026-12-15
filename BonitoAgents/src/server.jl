@@ -185,10 +185,18 @@ function serve(; host::String        = "127.0.0.1",
     apply_proxy!(state)
     import_setup_link!(state)
     watch_authelia_log!(state)
+    trim_history_daily!(state)
     @info "BonitoAgents dashboard running" url=base_url state=sd auth=nameof(typeof(auth))
     announce(auth, base_url)
     return state
 end
+
+# `trim_history!` now and then once a day, for as long as the server runs.
+trim_history_daily!(state::ServerState; every::Real = 24 * 3600.0) =
+    Base.errormonitor(@async while Bonito.HTTPServer.isrunning(state.srv)
+        trim_history!(state.db)
+        sleep(every)
+    end)
 
 # Where the server may listen. Behind the proxy and on one machine, localhost
 # only: Caddy forwards to it there, and a server that lets every worker in must
