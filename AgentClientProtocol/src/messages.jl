@@ -768,11 +768,25 @@ end
 
 function parse_update!(out, st, u::ToolCallNotif)
     st.current_message === nothing || (close(st.current_message); st.current_message = nothing)
+    # A second `tool_call` for a call that is still open says more about the
+    # same call (seen in claude-agent-acp logs). As a second message it would
+    # orphan the first one's stream, which then never closes, and
+    # `collect_replayed_updates` waits for it forever.
+    haskey(st.tools, u.tool_call_id) && return parse_update!(out, st, ToolCallUpdateNotif(u))
     tc = build_tool_call(u)
     put!(out, tc)
     is_terminal(tc.status) ? close(tc) : (st.tools[tc.id] = tc)
     return nothing
 end
+
+# A repeated `tool_call` as an update: only the fields the frame really carries,
+# so a missing status does not fall back to "pending" and a missing title does
+# not blank the call's.
+ToolCallUpdateNotif(u::ToolCallNotif) = ToolCallUpdateNotif(
+    u.tool_call_id, get(u.raw, "title", nothing), get(u.raw, "kind", nothing),
+    get(u.raw, "status", nothing), u.content, u.locations,
+    isempty(u.tool_name) ? nothing : u.tool_name,
+    isempty(u.raw_input) ? nothing : u.raw_input, u.raw)
 
 # Late rawInput/name: claude-agent-acp STREAMS tool input, so the initial
 # `tool_call` frequently arrives with an empty (or partial) `rawInput`; the
