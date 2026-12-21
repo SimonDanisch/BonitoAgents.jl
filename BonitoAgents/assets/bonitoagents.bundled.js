@@ -1097,18 +1097,10 @@ class BonitoChat {
                 return this.onThinking(msg);
             case 'thinking_tokens':
                 return this.onThinkingTokens(msg.tokens);
-            case 'permission':
-                return this.onPermission(msg);
-            case 'permission_done':
-                return this.onPermissionDone(msg);
-            case 'question':
-                return this.onQuestion(msg);
-            case 'question_done':
-                return this.onPermissionDone(msg);
-            case 'prompts':
-                return this.onPrompts(msg);
-            case 'prompt_error':
-                return this.onPromptError(msg);
+            case 'asks':
+                return this.onAsks(msg);
+            case 'ask_error':
+                return this.onAskError(msg);
             case 'thought_final':
                 return this.onThoughtFinal(msg);
             case 'thought.body':
@@ -1823,9 +1815,48 @@ class BonitoChat {
         this.busyEl?.classList.remove('bt-busy-suppressed');
         if (this.thinkingCountEl) this.thinkingCountEl.textContent = '';
     }
-    onPermission(msg) {
-        if (!msg.key || !Array.isArray(msg.options)) return;
-        if (this.container.querySelector(`.bt-permission-card[data-perm-key="${CSS.escape(msg.key)}"]`)) return;
+    onAsks(msg) {
+        const open = new Map((msg.asks || []).map((a)=>[
+                a.key,
+                a
+            ]));
+        for (const card of this.container.querySelectorAll('.bt-permission-card')){
+            if (open.has(card.dataset.permKey)) continue;
+            if (!card.classList.contains('bt-perm-answered')) card.remove();
+            else if (!card.dataset.leaving) {
+                card.dataset.leaving = '1';
+                setTimeout(()=>card.remove(), 1500);
+            }
+        }
+        for (const a of open.values()){
+            if (this.container.querySelector(`.bt-permission-card[data-perm-key="${CSS.escape(a.key)}"]`)) continue;
+            this.container.insertBefore(this.askCard(a), this.busyEl || null);
+        }
+        if (open.size && this.followMode) this.queueScrollToBottom();
+    }
+    askCard(a) {
+        switch(a.kind){
+            case 'permission':
+                return this.permissionCard(a);
+            case 'question':
+                return this.questionCard(a);
+            case 'sudo':
+            case 'secret':
+            case 'confirm':
+            case 'app_load':
+                return this.promptCard(a);
+            default:
+                throw new Error(`unknown question card kind: ${a.kind}`);
+        }
+    }
+    answerAsk(key, answer) {
+        this.comm.notify({
+            type: 'ask_answer',
+            key,
+            answer
+        });
+    }
+    permissionCard(msg) {
         const card = document.createElement('div');
         card.className = 'bt-permission-card';
         card.dataset.permKey = msg.key;
@@ -1844,30 +1875,14 @@ class BonitoChat {
                 card.classList.add('bt-perm-answered');
                 btn.classList.add('bt-perm-chosen');
                 row.querySelectorAll('button').forEach((b)=>b.disabled = true);
-                this.comm.notify({
-                    type: 'permission_answer',
-                    key: msg.key,
-                    optionId: opt.optionId
-                });
+                this.answerAsk(msg.key, opt.optionId);
             });
             row.appendChild(btn);
         }
         card.append(q, row);
-        this.container.insertBefore(card, this.busyEl || null);
-        if (this.followMode) this.queueScrollToBottom();
+        return card;
     }
-    onPermissionDone(msg) {
-        const card = this.container.querySelector(`.bt-permission-card[data-perm-key="${CSS.escape(msg.key || '')}"]`);
-        if (!card) return;
-        if (card.classList.contains('bt-perm-answered')) {
-            setTimeout(()=>card.remove(), 1500);
-        } else {
-            card.remove();
-        }
-    }
-    onQuestion(msg) {
-        if (!msg.key || !Array.isArray(msg.fields)) return;
-        if (this.container.querySelector(`.bt-permission-card[data-perm-key="${CSS.escape(msg.key)}"]`)) return;
+    questionCard(msg) {
         const card = document.createElement('div');
         card.className = 'bt-permission-card bt-question-card';
         card.dataset.permKey = msg.key;
@@ -1899,20 +1914,13 @@ class BonitoChat {
                 if (inp.value.trim() !== '') content[inp.dataset.fieldKey] = inp.value;
             }
             card.querySelectorAll('button, input').forEach((el)=>el.disabled = true);
-            this.comm.notify({
-                type: 'question_answer',
-                key: msg.key,
-                content
-            });
+            this.answerAsk(msg.key, content);
         };
         const skip = ()=>{
             if (card.classList.contains('bt-perm-answered')) return;
             card.classList.add('bt-perm-answered');
             card.querySelectorAll('button, input').forEach((el)=>el.disabled = true);
-            this.comm.notify({
-                type: 'question_skip',
-                key: msg.key
-            });
+            this.answerAsk(msg.key, null);
         };
         for (const f of selects){
             if ((f.title || f.description) && !instant) {
@@ -1980,22 +1988,7 @@ class BonitoChat {
         skipBtn.addEventListener('click', skip);
         actions.appendChild(skipBtn);
         card.appendChild(actions);
-        this.container.insertBefore(card, this.busyEl || null);
-        if (this.followMode) this.queueScrollToBottom();
-    }
-    onPrompts(msg) {
-        const open = new Map((msg.prompts || []).map((p)=>[
-                p.key,
-                p
-            ]));
-        for (const card of this.container.querySelectorAll('.bt-prompt-card')){
-            if (!open.has(card.dataset.permKey)) card.remove();
-        }
-        for (const p of open.values()){
-            if (this.container.querySelector(`.bt-prompt-card[data-perm-key="${CSS.escape(p.key)}"]`)) continue;
-            this.container.insertBefore(this.promptCard(p), this.busyEl || null);
-        }
-        if (open.size && this.followMode) this.queueScrollToBottom();
+        return card;
     }
     promptCard(p) {
         const el = (tag, cls, text)=>{
@@ -2030,30 +2023,23 @@ class BonitoChat {
         send.type = 'submit';
         actions.append(deny, send);
         card.append(error, actions);
-        const answer = (wire)=>{
+        const answer = (secret)=>{
             if (card.classList.contains('bt-perm-answered')) return;
             card.classList.add('bt-perm-answered');
             error.hidden = true;
             card.querySelectorAll('button, input').forEach((b)=>b.disabled = true);
-            this.comm.notify(wire);
+            this.answerAsk(p.key, secret);
         };
         card.addEventListener('submit', (e)=>{
             e.preventDefault();
             const secret = input ? input.value : 'yes';
             if (input) input.value = '';
-            answer({
-                type: 'prompt_answer',
-                key: p.key,
-                secret
-            });
+            answer(secret);
         });
-        deny.addEventListener('click', ()=>answer({
-                type: 'prompt_deny',
-                key: p.key
-            }));
+        deny.addEventListener('click', ()=>answer(null));
         return card;
     }
-    onPromptError(msg) {
+    onAskError(msg) {
         const card = this.container.querySelector(`.bt-prompt-card[data-perm-key="${CSS.escape(msg.key || '')}"]`);
         if (!card) return;
         card.classList.remove('bt-perm-answered');

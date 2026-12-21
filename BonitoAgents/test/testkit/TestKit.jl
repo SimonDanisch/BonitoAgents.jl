@@ -573,6 +573,33 @@ crash()                              = Dict("type" => "crash")
 
 end_turn(; stopReason = "end_turn")  = Dict("type" => "end", "stopReason" => String(stopReason))
 
+"""
+    ask_permission(question, options) -> Dict
+
+Agent event: the agent asks for permission (`session/request_permission`, as
+claude-agent-acp does for a tool or a plan), with `options` as
+`(optionId, name, kind)` tuples. The turn waits for the answer and then says it:
+`Answer: {"outcome":{"outcome":"selected","optionId":…}}`.
+"""
+ask_permission(question::AbstractString, options) = Dict("type" => "ask",
+    "method" => "session/request_permission",
+    "params" => Dict("toolCall" => Dict("toolCallId" => "ask-perm", "title" => String(question)),
+        "options" => [Dict("optionId" => id, "name" => name, "kind" => kind) for (id, name, kind) in options]))
+
+"""
+    ask_question(message, choices) -> Dict
+
+Agent event: AskUserQuestion as claude-agent-acp sends it, a form elicitation
+(`elicitation/create`) with one single-select question over `choices`. The turn
+waits for the answer and then says it: `Answer: {"action":"accept","content":…}`.
+"""
+ask_question(message::AbstractString, choices) = Dict("type" => "ask",
+    "method" => "elicitation/create",
+    "params" => Dict("mode" => "form", "message" => String(message),
+        "requestedSchema" => Dict("type" => "object", "properties" => Dict(
+            "question_0" => Dict("type" => "string", "title" => String(message),
+                "oneOf" => [Dict("const" => c, "title" => c) for c in choices])))))
+
 # Normalise whatever the agent function returned into a Vector{Dict}. The
 # convention is "missing `end` event = auto-append end_turn".
 function normalise(events)

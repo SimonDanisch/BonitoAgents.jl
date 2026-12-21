@@ -121,6 +121,26 @@ struct BodyHeights
 end
 BodyHeights() = BodyHeights(Dict{String,Vector{NTuple{3,Int}}}(), ReentrantLock())
 
+# What the agent asks the user and waits on: a permission request (a tool, a
+# plan) or a form question (AskUserQuestion). See "What the agent asks" below.
+abstract type AgentAsk end
+struct PermissionAsk <: AgentAsk
+    question::String
+    options::Vector{Dict{String,Any}}    # optionId, name, kind
+end
+struct QuestionAsk <: AgentAsk
+    message::String
+    fields::Vector{Any}                  # `parse_elicitation_fields`
+end
+# One open ask: the answer goes to `reply`; a sweep (Stop, the turn's end)
+# answers `default`. `asked` orders the cards.
+struct PendingAsk
+    ask::AgentAsk
+    reply::Channel{Any}
+    default::Any
+    asked::Float64
+end
+
 mutable struct ChatModel
     # Convention: lock first. Now only a guard around `msgs_store` for the
     # read-only comm handlers (msgs.request / tool.render) that read it
@@ -325,14 +345,13 @@ mutable struct ChatModel
     # provider-switcher can react.
     provider::Observable{Any}
 
-    # Pending permission / question asks for THIS chat: request key → (reply
-    # channel, default value to send on teardown). A FIELD, not a module Dict
-    # keyed by request id — the old `PENDING_PERMISSIONS` / `PENDING_QUESTIONS`
-    # globals stored the ChatModel itself, pinning every chat that ever prompted
-    # past its close. This lives and dies with the chat; `sweep_pending_asks!`
-    # drains it on teardown. Guarded by the shared `lock` (held only for the
-    # brief dict op, never across the wait).
-    pending_asks::Dict{String, Tuple{Channel, Any}}
+    # What the agent asks THIS chat's user and waits on, by card key. A FIELD,
+    # not a module Dict keyed by request id — the old `PENDING_PERMISSIONS` /
+    # `PENDING_QUESTIONS` globals stored the ChatModel itself, pinning every
+    # chat that ever prompted past its close. This lives and dies with the
+    # chat; `sweep_pending_asks!` drains it on teardown. Guarded by the shared
+    # `lock` (held only for the brief dict op, never across the wait).
+    pending_asks::Dict{String,PendingAsk}
     # Write-recency order for `tool_content_cache` (most-recent LAST). Drives LRU
     # eviction in `cache_tool_content!` so a very long chat's cache stays bounded
     # (old tool bodies fall back to disk) without ever dropping the live / recent
@@ -452,7 +471,7 @@ function ChatModel(state::ServerState, cwd::AbstractString;
         # Provider observable tracks the AGENT (the source of truth): the kind
         # the worker spawns for a WorkerAgent, the agent's own type locally.
         Observable{Any}(agent_kind(actual_agent)),
-        Dict{String, Tuple{Channel, Any}}(),   # pending_asks
+        Dict{String,PendingAsk}(),             # pending_asks
         String[],                              # tool_cache_order (LRU for the cache)
         TaskBar(),                             # live-task board (owns its poll loop)
         Dict{String, Tuple{ReentrantLock, Ref{Int}}}(),  # tool_renders (serialize + latest-wins)
@@ -6876,12 +6895,17 @@ function sweep_pending_asks!(chat::ChatModel)
     asks = @lock s.lock let
         v = collect(values(s.pending_asks)); empty!(s.pending_asks); v
     end
-    for (ch, default) in asks
-        try
-            put!(ch, default)
-        catch e
-            e isa InvalidStateException || rethrow()
-        end
+    foreach(answer!, asks)
+    return nothing
+end
+
+# Hand `pending` its answer (`default` when none is given). Its asker may be
+# gone already: the timeout closes the channel (`take_within`).
+function answer!(pending::PendingAsk, value = pending.default)
+    try
+        put!(pending.reply, value)
+    catch e
+        e isa InvalidStateException || rethrow()
     end
     return nothing
 end
@@ -6915,23 +6939,66 @@ is_session_dead_error(::Base.IOError) = true
 is_session_dead_error(::HTTP.WebSockets.WebSocketError) = true
 is_session_dead_error(::Exception) = false
 
-# ── Permission / question requests (AskUserQuestion, plan approval, …) ──────
+# ── What the agent asks the user ─────────────────────────────────────────────
 # claude surfaces user-decision points as `session/request_permission` RPCs
-# carrying a list of options. The stock `FSRequestHandler` auto-allows them
-# (bypassPermissions makes them rare); the chat wraps it so a request with
-# real choices renders as an interactive card with buttons — the user's
-# click answers the RPC. Each pending request is one entry here, keyed by a
-# fresh uuid that round-trips through the wire events.
-# Each entry lives on the asking chat's `pending_asks` (key → (reply channel,
-# teardown default)), so a cancelled turn's `sweep_pending_asks!` drains only
-# that chat's requests and the model is never pinned by a global.
+# carrying a list of options, and AskUserQuestion as a form elicitation. The
+# stock `FSRequestHandler` auto-allows permissions (bypassPermissions makes them
+# rare); the chat wraps it so such a request renders as an interactive card —
+# the user's click answers the RPC.
+#
+# Every open question of a chat, whatever asked it, is a card in EVERY view of
+# the chat: the agent's asks (`pending_asks`, each keyed by a fresh uuid), and
+# the password prompts and app loads that come from their own records
+# (`prompt_cards`, managed_processes.jl). A change sends the whole open set
+# (`show_asks!`), and so does a view's init, so a reload, another tab or the
+# phone shows exactly the open questions. The agent's asks used to go out once,
+# as they were asked: a view opened later had only the tool row.
+#
+# Each ask lives on the asking chat's `pending_asks`, so a cancelled turn's
+# `sweep_pending_asks!` drains only that chat's requests and the model is
+# never pinned by a global.
 # Generous: a question the user never answers should not wedge the agent
 # forever — after this we fall back to the old auto-allow default.
 const PERMISSION_TIMEOUT = 600.0
 
+ask_card(a::PermissionAsk, key::AbstractString) = Dict{String,Any}("key" => String(key),
+    "kind" => "permission", "question" => a.question, "options" => a.options)
+ask_card(a::QuestionAsk, key::AbstractString) = Dict{String,Any}("key" => String(key),
+    "kind" => "question", "message" => a.message, "fields" => a.fields)
+
+# A chat's open questions, as cards: the agent's in the order it asked them,
+# then the password prompts and app loads.
+function ask_cards(chat::ChatModel)
+    s = shared(chat)
+    asks = @lock s.lock sort!(collect(s.pending_asks); by = kv -> kv[2].asked)
+    return vcat([ask_card(p.ask, key) for (key, p) in asks], prompt_cards(s))
+end
+
+asks_event(chat::ChatModel) = Dict{String,Any}("type" => "asks", "asks" => ask_cards(chat))
+
+"Send a chat's open questions to all its views."
+show_asks!(chat::ChatModel) = chat_emit(chat, asks_event(chat))
+
+# Ask the chat's user `ask` and wait for the answer: `default` when nobody
+# answers within the timeout, or a sweep answers it. Runs on the task of the
+# agent's request, which the agent is blocked on anyway.
+function ask_user!(chat::ChatModel, ask::AgentAsk, default)
+    s = shared(chat)
+    key = string(uuid4())
+    pending = PendingAsk(ask, Channel{Any}(1), default, time())
+    @lock s.lock s.pending_asks[key] = pending
+    show_asks!(s)
+    try
+        return take_within(pending.reply, PERMISSION_TIMEOUT, default)
+    finally
+        @lock s.lock delete!(s.pending_asks, key)
+        show_asks!(s)
+    end
+end
+
 # The answer put on `ch`, or `default` once `timeout` seconds pass without one.
 # The timeout closes `ch`, which wakes the wait; an answer that is already there
-# is still taken, and a late one meets a closed channel (`resolve_pending_ask!`).
+# is still taken, and a late one meets a closed channel (`answer!`).
 function take_within(ch::Channel, timeout::Real, default)
     timer = Timer(_ -> close(ch), timeout)
     try
@@ -6993,7 +7060,7 @@ end
 # on this RPC anyway.
 function handle_permission_request(chat::ChatModel, params)
     options = get(params, "options", Any[])
-    opts = Any[Dict{String,Any}(
+    opts = Dict{String,Any}[Dict{String,Any}(
                    "optionId" => String(get(o, "optionId", "")),
                    "name"     => String(get(o, "name", get(o, "optionId", "?"))),
                    "kind"     => String(get(o, "kind", "")))
@@ -7001,22 +7068,7 @@ function handle_permission_request(chat::ChatModel, params)
     isempty(opts) && return Dict{String,Any}("outcome" => Dict{String,Any}("outcome" => "cancelled"))
     tc = get(params, "toolCall", Dict{String,Any}())
     tc isa AbstractDict || (tc = Dict{String,Any}())
-    key = string(uuid4())
-    ch  = Channel{String}(1)
-    let s = shared(chat); @lock s.lock begin; s.pending_asks[key] = (ch, ""); end; end
-    chat_emit(chat, Dict{String,Any}(
-        "type"     => "permission",
-        "key"      => key,
-        "question" => permission_question_text(tc),
-        "options"  => opts))
-    picked = try
-        take_within(ch, PERMISSION_TIMEOUT, "")
-    finally
-        let s = shared(chat); @lock s.lock begin; delete!(s.pending_asks, key); end; end
-        # Tell every tab to drop the card (the one that answered already
-        # swapped it to its chosen state locally).
-        chat_emit(chat, Dict{String,Any}("type" => "permission_done", "key" => key))
-    end
+    picked = ask_user!(chat, PermissionAsk(permission_question_text(tc), opts), "")
     if isempty(picked)
         # Timeout: fall back to the pre-card behavior (auto-allow when an
         # allow option exists) so an unattended chat doesn't wedge forever.
@@ -7082,20 +7134,8 @@ function handle_elicitation_request(chat::ChatModel, params)
         return Dict{String,Any}("action" => "cancel")
     fields = parse_elicitation_fields(get(params, "requestedSchema", Dict{String,Any}()))
     isempty(fields) && return Dict{String,Any}("action" => "decline")
-    key = string(uuid4())
-    ch  = Channel{Any}(1)
-    let s = shared(chat); @lock s.lock begin; s.pending_asks[key] = (ch, :skip); end; end
-    chat_emit(chat, Dict{String,Any}(
-        "type"    => "question",
-        "key"     => key,
-        "message" => String(get(params, "message", "The agent has a question")),
-        "fields"  => fields))
-    answer = try
-        take_within(ch, PERMISSION_TIMEOUT, :skip)
-    finally
-        let s = shared(chat); @lock s.lock begin; delete!(s.pending_asks, key); end; end
-        chat_emit(chat, Dict{String,Any}("type" => "question_done", "key" => key))
-    end
+    message = String(get(params, "message", "The agent has a question"))
+    answer = ask_user!(chat, QuestionAsk(message, fields), :skip)
     answer isa AbstractDict ||
         return Dict{String,Any}("action" => "decline")     # skipped / timed out
     return Dict{String,Any}("action" => "accept", "content" => Dict{String,Any}(answer))
@@ -9184,29 +9224,13 @@ struct StopToolCommand <: ChatCommand
     tool_id::String
 end
 
-# Wire `{type: "permission_answer", key, optionId}` — user clicked a choice
-# button on a permission/question card. Resolves the matching pending
-# `session/request_permission` (see `handle_permission_request`).
-struct PermissionAnswerCommand <: ChatCommand
+# Wire `{type: "ask_answer", key, answer}`: the user answered a card of the
+# chat's open questions (`ask_cards`). `answer` is what the card's kind takes:
+# a permission's optionId, a question's field values, a password, "yes" to
+# load an app; `null` skips a question or refuses a password or an app load.
+struct AskAnswerCommand <: ChatCommand
     key::String
-    option_id::String
-end
-
-# Wire `{type: "question_answer", key, content}` / `{type: "question_skip",
-# key}` — user answered (or skipped) a form-elicitation question card.
-struct QuestionAnswerCommand <: ChatCommand
-    key::String
-    content::Dict{String,Any}
-end
-struct QuestionSkipCommand <: ChatCommand
-    key::String
-end
-
-# Wire `{type: "prompt_answer", key, secret}` / `{type: "prompt_deny", key}`: the
-# user answered or refused a sudo or ssh password prompt (managed_processes.jl).
-struct PromptAnswerCommand <: ChatCommand
-    key::String
-    secret::Union{String,Nothing}   # nothing: refused
+    answer::Union{String,Dict{String,Any},Nothing}
 end
 
 # Wire `{type: "edit_file", id: <tool_id>}` or `{type: "edit_file",
@@ -9268,28 +9292,14 @@ function parse_chat_command(msg::AbstractDict)::ChatCommand
     elseif type == "stop_tool"
         id = String(get(msg, "id", ""))
         return isempty(id) ? UnknownCommand() : StopToolCommand(id)
-    elseif type == "permission_answer"
+    elseif type == "ask_answer"
         key = String(get(msg, "key", ""))
-        oid = String(get(msg, "optionId", ""))
-        return (isempty(key) || isempty(oid)) ? UnknownCommand() :
-               PermissionAnswerCommand(key, oid)
-    elseif type == "question_answer"
-        key = String(get(msg, "key", ""))
-        content = get(msg, "content", nothing)
-        (isempty(key) || !(content isa AbstractDict)) && return UnknownCommand()
-        return QuestionAnswerCommand(key,
-            Dict{String,Any}(String(k) => v for (k, v) in content))
-    elseif type == "question_skip"
-        key = String(get(msg, "key", ""))
-        return isempty(key) ? UnknownCommand() : QuestionSkipCommand(key)
-    elseif type == "prompt_answer"
-        key = String(get(msg, "key", ""))
-        secret = get(msg, "secret", nothing)
-        (isempty(key) || !(secret isa AbstractString)) && return UnknownCommand()
-        return PromptAnswerCommand(key, String(secret))
-    elseif type == "prompt_deny"
-        key = String(get(msg, "key", ""))
-        return isempty(key) ? UnknownCommand() : PromptAnswerCommand(key, nothing)
+        answer = get(msg, "answer", nothing)
+        isempty(key) && return UnknownCommand()
+        answer isa AbstractString && return AskAnswerCommand(key, String(answer))
+        answer isa AbstractDict &&
+            return AskAnswerCommand(key, Dict{String,Any}(String(k) => v for (k, v) in answer))
+        return answer === nothing ? AskAnswerCommand(key, nothing) : UnknownCommand()
     elseif type == "edit_file"
         id   = String(get(msg, "id", ""))
         path = String(get(msg, "path", ""))
@@ -9346,7 +9356,7 @@ function handle_command!(model::ChatModel, ::Session, ::InitCommand)
     emit_queue!(model)
     emit_saved_lenses(model, load_saved_lenses())
     reply!(model, cancel_state(model))
-    reply!(model, prompts_event(model))
+    reply!(model, asks_event(model))
     if !isempty(model.project_id)
         state = root_state(model.state)
         book = process_book(state,model.project_id)
@@ -9619,32 +9629,30 @@ end
 # honest about what the agent is being asked to do. The slot keeps pulsing
 # until the actual tool transitions to terminal status (no fake "Stopping…"
 # state that might never resolve).
-# Resolve a pending permission/question request with the clicked option.
-# `put!` on a capacity-1 channel a blocked `handle_permission_request` owns;
-# a second click (another tab, double-click) finds the key gone — no-op.
-# Deliver the answer to the request's reply channel on the SHARED model. The ask
-# lives on `model.pending_asks` (an entry is `(channel, teardown-default)`), so a
-# resolve is "pop my own dict + put!". A second click (another tab, double-click)
-# finds the key gone — no-op.
-function resolve_pending_ask!(model::ChatModel, key::AbstractString, value)
+# What an agent's ask takes from its card: the option the user picked, the
+# question's field values, or `:skip` (the agent decides itself).
+function ask_reply(a::PermissionAsk, option::AbstractString)
+    any(o -> o["optionId"] == option, a.options) ||
+        throw(ArgumentError("'$option' is not one of the permission's options"))
+    return String(option)
+end
+ask_reply(::QuestionAsk, content::AbstractDict) = content
+ask_reply(::QuestionAsk, ::Nothing) = :skip
+
+# One answer path for every card. An agent's ask is answered on the SHARED
+# model, where it waits: its blocked request takes the reply, and its `finally`
+# shows the cards without it. A second click (another tab, double-click) finds
+# the key gone — no-op. A password prompt or an app load is answered on its
+# own path (`answer_prompt_card!`).
+function handle_command!(model::ChatModel, ::Any, cmd::AskAnswerCommand)
     s = shared(model)
-    entry = @lock s.lock begin
-        pop!(s.pending_asks, String(key), nothing)
-    end
-    entry === nothing && return nothing
-    try
-        put!(entry[1], value)
-    catch e
-        e isa InvalidStateException || rethrow()
-    end
+    pending = @lock s.lock get(s.pending_asks, cmd.key, nothing)
+    pending === nothing && return answer_prompt_card!(model, cmd.key, cmd.answer)
+    reply = ask_reply(pending.ask, cmd.answer)
+    taken = @lock s.lock pop!(s.pending_asks, cmd.key, nothing)
+    taken === nothing || answer!(taken, reply)
     return nothing
 end
-handle_command!(model::ChatModel, ::Any, cmd::PermissionAnswerCommand) =
-    resolve_pending_ask!(model, cmd.key, cmd.option_id)
-handle_command!(model::ChatModel, ::Any, cmd::QuestionAnswerCommand) =
-    resolve_pending_ask!(model, cmd.key, cmd.content)
-handle_command!(model::ChatModel, ::Any, cmd::QuestionSkipCommand) =
-    resolve_pending_ask!(model, cmd.key, :skip)
 
 function handle_command!(model::ChatModel, ::Any, cmd::StopToolCommand)
     isempty(cmd.tool_id) && return nothing

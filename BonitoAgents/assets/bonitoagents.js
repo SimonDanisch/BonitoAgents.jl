@@ -1248,12 +1248,8 @@ class BonitoChat {
             case 'agent_final':  return this.onAgentFinal(msg);
             case 'thinking':     return this.onThinking(msg);
             case 'thinking_tokens': return this.onThinkingTokens(msg.tokens);
-            case 'permission':      return this.onPermission(msg);
-            case 'permission_done': return this.onPermissionDone(msg);
-            case 'question':        return this.onQuestion(msg);
-            case 'question_done':   return this.onPermissionDone(msg);
-            case 'prompts':         return this.onPrompts(msg);
-            case 'prompt_error':    return this.onPromptError(msg);
+            case 'asks':            return this.onAsks(msg);
+            case 'ask_error':       return this.onAskError(msg);
             case 'thought_final':return this.onThoughtFinal(msg);
             case 'thought.body': return this.onThoughtBody(msg);
             case 'tool_update':  return this.onToolUpdate(msg);
@@ -2183,18 +2179,49 @@ class BonitoChat {
         if (this.thinkingCountEl) this.thinkingCountEl.textContent = '';
     }
 
-    // ── Permission / question cards ──────────────────────────────────────
-    // A `session/request_permission` (AskUserQuestion, plan approval, …)
-    // renders as an interactive card with one button per option. The card is
-    // PLAIN scroll content (like the busy/thinking indicators, inserted
-    // after the rows, never one of them): it lives exactly under the last message for the lifetime
-    // of the request and is dropped via `permission_done` once the answer
-    // (from ANY tab, or the server-side timeout) resolves the RPC.
-    onPermission(msg) {
-        if (!msg.key || !Array.isArray(msg.options)) return;
-        // Re-emit / remount safety: one card per key.
-        if (this.container.querySelector(
-                `.bt-permission-card[data-perm-key="${CSS.escape(msg.key)}"]`)) return;
+    // ── The chat's open questions ────────────────────────────────────────
+    // What the agent asks (a permission, an AskUserQuestion form), password
+    // prompts (bt_sudo, bt_ssh) and app loads (bt_load_app): every open one
+    // comes with each change and on init (`asks`), and the page keeps exactly
+    // those cards, so a view opened after the question was asked has it too.
+    // A card is PLAIN scroll content (like the busy/thinking indicators,
+    // inserted after the rows, never one of them): it lives under the last
+    // message until its answer (from ANY tab, or the server-side timeout)
+    // closes it. One answered here keeps its chosen state for a beat.
+    onAsks(msg) {
+        const open = new Map((msg.asks || []).map(a => [a.key, a]));
+        for (const card of this.container.querySelectorAll('.bt-permission-card')) {
+            if (open.has(card.dataset.permKey)) continue;
+            if (!card.classList.contains('bt-perm-answered')) card.remove();
+            else if (!card.dataset.leaving) {
+                card.dataset.leaving = '1';
+                setTimeout(() => card.remove(), 1500);
+            }
+        }
+        for (const a of open.values()) {
+            if (this.container.querySelector(
+                    `.bt-permission-card[data-perm-key="${CSS.escape(a.key)}"]`)) continue;
+            this.container.insertBefore(this.askCard(a), this.busyEl || null);
+        }
+        if (open.size && this.followMode) this.queueScrollToBottom();
+    }
+
+    askCard(a) {
+        switch (a.kind) {
+            case 'permission': return this.permissionCard(a);
+            case 'question':   return this.questionCard(a);
+            case 'sudo': case 'secret': case 'confirm': case 'app_load':
+                return this.promptCard(a);
+            default: throw new Error(`unknown question card kind: ${a.kind}`);
+        }
+    }
+
+    answerAsk(key, answer) {
+        this.comm.notify({ type: 'ask_answer', key, answer });
+    }
+
+    // A `session/request_permission`: one button per option.
+    permissionCard(msg) {
         const card = document.createElement('div');
         card.className = 'bt-permission-card';
         card.dataset.permKey = msg.key;
@@ -2215,28 +2242,12 @@ class BonitoChat {
                 card.classList.add('bt-perm-answered');
                 btn.classList.add('bt-perm-chosen');
                 row.querySelectorAll('button').forEach(b => b.disabled = true);
-                this.comm.notify({ type: 'permission_answer',
-                                   key: msg.key, optionId: opt.optionId });
+                this.answerAsk(msg.key, opt.optionId);
             });
             row.appendChild(btn);
         }
         card.append(q, row);
-        // Under the last message: before the busy indicator (which follows
-        // the rows).
-        this.container.insertBefore(card, this.busyEl || null);
-        if (this.followMode) this.queueScrollToBottom();
-    }
-
-    onPermissionDone(msg) {
-        const card = this.container.querySelector(
-            `.bt-permission-card[data-perm-key="${CSS.escape(msg.key || '')}"]`);
-        if (!card) return;
-        if (card.classList.contains('bt-perm-answered')) {
-            // Leave the chosen state visible for a beat, then clear.
-            setTimeout(() => card.remove(), 1500);
-        } else {
-            card.remove();   // answered elsewhere (other tab / timeout)
-        }
+        return card;
     }
 
     // ── Question forms (AskUserQuestion via ACP form elicitation) ────────
@@ -2246,10 +2257,7 @@ class BonitoChat {
     // submits on option click; everything else collects picks and submits
     // through the Answer button. Skip = decline ("the user skipped", the
     // agent continues on its own).
-    onQuestion(msg) {
-        if (!msg.key || !Array.isArray(msg.fields)) return;
-        if (this.container.querySelector(
-                `.bt-permission-card[data-perm-key="${CSS.escape(msg.key)}"]`)) return;
+    questionCard(msg) {
         const card = document.createElement('div');
         // Keep `bt-permission-card` for the dedup selector + shared chrome; add
         // `bt-question-card` so a question reads distinctly from a permission ask.
@@ -2285,13 +2293,13 @@ class BonitoChat {
                 if (inp.value.trim() !== '') content[inp.dataset.fieldKey] = inp.value;
             }
             card.querySelectorAll('button, input').forEach(el => el.disabled = true);
-            this.comm.notify({ type: 'question_answer', key: msg.key, content });
+            this.answerAsk(msg.key, content);
         };
         const skip = () => {
             if (card.classList.contains('bt-perm-answered')) return;
             card.classList.add('bt-perm-answered');
             card.querySelectorAll('button, input').forEach(el => el.disabled = true);
-            this.comm.notify({ type: 'question_skip', key: msg.key });
+            this.answerAsk(msg.key, null);
         };
 
         for (const f of selects) {
@@ -2362,29 +2370,13 @@ class BonitoChat {
         skipBtn.addEventListener('click', skip);
         actions.appendChild(skipBtn);
         card.appendChild(actions);
-
-        this.container.insertBefore(card, this.busyEl || null);
-        if (this.followMode) this.queueScrollToBottom();
+        return card;
     }
 
-    // ── Password prompts (bt_sudo, bt_ssh) and app loads (bt_load_app) ───
-    // Every open question comes with each change, and on init: the page keeps
-    // exactly those cards. The field is emptied as soon as its answer is sent;
-    // nothing on this page keeps a password. An app load asks no password, only
-    // whether the server may load the package.
-    onPrompts(msg) {
-        const open = new Map((msg.prompts || []).map(p => [p.key, p]));
-        for (const card of this.container.querySelectorAll('.bt-prompt-card')) {
-            if (!open.has(card.dataset.permKey)) card.remove();
-        }
-        for (const p of open.values()) {
-            if (this.container.querySelector(
-                    `.bt-prompt-card[data-perm-key="${CSS.escape(p.key)}"]`)) continue;
-            this.container.insertBefore(this.promptCard(p), this.busyEl || null);
-        }
-        if (open.size && this.followMode) this.queueScrollToBottom();
-    }
-
+    // A password prompt (bt_sudo, bt_ssh) or an app load (bt_load_app). The
+    // field is emptied as soon as its answer is sent; nothing on this page
+    // keeps a password. An app load asks no password, only whether the server
+    // may load the package.
     promptCard(p) {
         const el = (tag, cls, text) => {
             const e = document.createElement(tag);
@@ -2423,25 +2415,25 @@ class BonitoChat {
         send.type = 'submit';
         actions.append(deny, send);
         card.append(error, actions);
-        const answer = (wire) => {
+        const answer = (secret) => {
             if (card.classList.contains('bt-perm-answered')) return;
             card.classList.add('bt-perm-answered');
             error.hidden = true;
             card.querySelectorAll('button, input').forEach(b => b.disabled = true);
-            this.comm.notify(wire);
+            this.answerAsk(p.key, secret);
         };
         card.addEventListener('submit', (e) => {
             e.preventDefault();
             const secret = input ? input.value : 'yes';
             if (input) input.value = '';
-            answer({ type: 'prompt_answer', key: p.key, secret });
+            answer(secret);
         });
-        deny.addEventListener('click', () => answer({ type: 'prompt_deny', key: p.key }));
+        deny.addEventListener('click', () => answer(null));
         return card;
     }
 
     // The answer didn't reach the job: say why and let the user try again.
-    onPromptError(msg) {
+    onAskError(msg) {
         const card = this.container.querySelector(
             `.bt-prompt-card[data-perm-key="${CSS.escape(msg.key || '')}"]`);
         if (!card) return;

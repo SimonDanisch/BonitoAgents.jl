@@ -100,6 +100,11 @@ STRICT_LOAD::Bool       = false
 TOOL_SEQ::Int           = 1
 const CONFIG_OPTIONS = Ref{Vector{Any}}(Any[])
 const ACTIVE_PROMPTS = Ref(0)
+# Requests this agent sent the client (an `ask` event), by JSON-RPC id: the
+# dispatcher loop hands each response to the turn that waits on it.
+const CLIENT_REPLIES = Dict{Int,Channel{Any}}()
+const CLIENT_REPLIES_LOCK = ReentrantLock()
+const NEXT_CLIENT_ID = Ref(1_000_000)
 # A prompt the dispatcher is answering, and the tool call it waits on, if any.
 mutable struct Answering
     tool::Union{Nothing,String}
@@ -254,6 +259,19 @@ sub_meta(ev::AbstractDict) =
 
 resp(id, result) =
     id === nothing ? nothing : emit(Dict("jsonrpc" => "2.0", "id" => id, "result" => result))
+
+# Send the client a request, as an agent asks its user, and wait for the answer:
+# the response frame, with its `result` or `error`.
+function client_request(method::AbstractString, params)
+    ch = Channel{Any}(1)
+    id = lock(CLIENT_REPLIES_LOCK) do
+        NEXT_CLIENT_ID[] += 1
+        CLIENT_REPLIES[NEXT_CLIENT_ID[]] = ch
+        NEXT_CLIENT_ID[]
+    end
+    emit(Dict("jsonrpc" => "2.0", "id" => id, "method" => String(method), "params" => params))
+    return take!(ch)
+end
 
 resp_error(id, code, message) =
     emit(Dict("jsonrpc" => "2.0", "id" => id,
@@ -1042,6 +1060,12 @@ function run_dispatcher_prompt(prompt_id; prompt_text = LAST_PROMPT[])
             # The agent's slash-command set (complete state).
             upd("available_commands_update",
                 Dict("availableCommands" => get(ev, "commands", Any[])))
+        elseif et == "ask"
+            # The agent asks the user: a permission request (`session/request_permission`)
+            # or a form question (`elicitation/create`, AskUserQuestion), and the
+            # turn waits for the answer, which it then says.
+            answer = client_request(String(ev["method"]), merge(ev["params"], Dict("sessionId" => SESSION)))
+            agent_chunk("Answer: " * JSON.json(get(answer, "result", get(answer, "error", nothing))))
         elseif et == "delay"
             # Pace the stream WITHOUT ending the turn — the frames already
             # emitted stay live (e.g. the pinned todo panel) while the test
@@ -1208,7 +1232,11 @@ function dispatch_loop()
         end
         method = String(get(msg, "method", ""))
         id     = get(msg, "id", nothing)
-        if method == "initialize" && id !== nothing
+        if isempty(method) && id isa Integer
+            # The client's answer to one of our own requests (`client_request`).
+            waiting = lock(() -> pop!(CLIENT_REPLIES, id, nothing), CLIENT_REPLIES_LOCK)
+            waiting === nothing || put!(waiting, msg)
+        elseif method == "initialize" && id !== nothing
             caps = get(get(msg, "params", Dict()), "clientCapabilities", Dict())
             air = get(get(get(caps, "_meta", Dict()), "jetbrains", Dict()), "air", Dict())
             SESSION_NOTICE_SUPPORTED[] = get(air, "version", 0) == 1 &&
