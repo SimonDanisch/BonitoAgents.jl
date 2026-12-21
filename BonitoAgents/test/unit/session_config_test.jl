@@ -256,6 +256,25 @@ option_by_id(opts, id) = opts[findfirst(o -> o.id == id, opts)]
     @test ACP.pill_label(ghost) == "gone"
 end
 
+@testset "parse_config_options: choices in groups" begin
+    # codex-acp 2.16's mode option once a Codex permission profile exists
+    # (`AgentMode.toConfigOption`): the modes come in two groups.
+    mode = Dict{String,Any}("id" => "mode", "name" => "Mode", "category" => "mode",
+        "type" => "select", "currentValue" => "agent",
+        "options" => [
+            Dict("group" => "sandbox-modes", "name" => "Sandbox Modes", "options" => [
+                Dict("value" => "read-only", "name" => "Read Only"),
+                Dict("value" => "agent", "name" => "Auto review"),
+                Dict("value" => "agent-full-access", "name" => "Full access")]),
+            Dict("group" => "permission-profiles", "name" => "Permission Profiles", "options" => [
+                Dict("value" => "profile:locked", "name" => "locked",
+                     "description" => "Use the locked Codex permission profile.")])])
+    opt = only(ACP.parse_config_options(Dict{String,Any}("configOptions" => [mode])))
+    @test [c.value for c in opt.choices] == ["read-only", "agent", "agent-full-access", "profile:locked"]
+    @test ACP.pill_label(opt) == "Auto review"
+    @test opt.choices[end].description == "Use the locked Codex permission profile."
+end
+
 @testset "parse_config_options: fallback synthesis from modes/models blocks" begin
     r = session_result()
     delete!(r, "configOptions")

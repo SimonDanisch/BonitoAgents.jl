@@ -543,15 +543,28 @@ end
 
 _opt_desc(x) = x isa AbstractString && !isempty(x) ? String(x) : nothing
 
-function parse_config_option(d::AbstractDict)::ConfigOption
-    choices = ConfigOptionChoice[]
-    for c in get(d, "options", [])
+# A select's choices, listed flat or in groups (`SessionConfigSelectGroup`,
+# `{group, name, options}`): codex-acp groups its modes as "Sandbox Modes" and
+# "Permission Profiles" once a Codex permission profile exists. Read as flat
+# choices only, a group became one choice with an empty value, and every mode
+# (Full access too) was missing from the list.
+function add_choices!(choices::Vector{ConfigOptionChoice}, raw)
+    for c in raw
         c isa AbstractDict || continue
-        push!(choices, ConfigOptionChoice(
-            String(get(c, "value", "")),
-            String(get(c, "name", "")),
-            _opt_desc(get(c, "description", nothing))))
+        if haskey(c, "group")
+            add_choices!(choices, get(c, "options", []))
+        else
+            push!(choices, ConfigOptionChoice(
+                String(get(c, "value", "")),
+                String(get(c, "name", "")),
+                _opt_desc(get(c, "description", nothing))))
+        end
     end
+    return choices
+end
+
+function parse_config_option(d::AbstractDict)::ConfigOption
+    choices = add_choices!(ConfigOptionChoice[], get(d, "options", []))
     return ConfigOption(
         String(get(d, "id", "")),
         String(get(d, "name", "")),
