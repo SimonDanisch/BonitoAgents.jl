@@ -47,29 +47,43 @@
         @test only(model.session_meta[]).current_value == "opus"
         @test isempty(model.last_error[])
 
-        # A value the agent refuses: the chat says which, and the prompt still goes.
+        # A value the agent refuses: the chat says which in its transcript (it
+        # used to go to `last_error`, which only the reconnect chip's tooltip
+        # shows), and the prompt still goes.
+        notes() = [m.text for m in model.msgs_store if m isa BT.NoteMsg]
         st.default_session_config[] = Dict("ClaudeCode" => Dict("model" => "gpt-6-astra"))
         applying = @async BT.apply_session_config!(model; wait = true)
         req = next_request(t)
         @test req["params"]["value"] == "gpt-6-astra"
         reply(t, req, Dict("error" => Dict("code" => -32602, "message" => "Model 'gpt-6-astra' not found")))
         @test fetch(applying) === true
-        @test occursin("\"gpt-6-astra\"", model.last_error[])
-        @test occursin("not found", model.last_error[])
+        @test notes() == ["This chat's saved model “gpt-6-astra” was refused by Claude Code (Model 'gpt-6-astra' not found), " *
+                          "so it uses “opus”. Pick another in the chat header, or set one for Claude Code under Session defaults."]
+        @test isempty(model.last_error[])
         @test only(model.session_meta[]).current_value == "opus"
 
-        # A chat's own pick that the agent no longer lists falls back to this
-        # agent's default, not to the agent's own.
+        # A chat's own pick that the agent does not list (another agent's, kept
+        # across a switch: Claude's `bypassPermissions` in a Codex chat ran it in
+        # Auto review without a word, 2026-12-21) falls back to this agent's
+        # default. The chat says so once and forgets the pick.
         proj = BT.ProjectInfo("defaults", "proj", "offline", mktempdir(), "/project", BT.now(BT.UTC))
-        proj.desired_config["model"] = "claude-opus-4-1"
+        proj.desired_config["model"] = "gpt-6.3-astra"
         lock(() -> (st.projects[] = Dict("defaults" => proj)), st.lock)
         st.default_session_config[] = Dict("ClaudeCode" => Dict("model" => "fable"))
-        model.last_error[] = ""
         applying = @async BT.apply_session_config!(model; wait = true)
         req = next_request(t)
         @test req["params"]["value"] == "fable"
         reply(t, req, Dict("result" => Dict("configOptions" => [option("fable")])))
         @test fetch(applying) === true
+        @test last(notes()) == "This chat's saved model “gpt-6.3-astra” is not one Claude Code offers, so it uses “fable”. " *
+                               "Pick another in the chat header, or set one for Claude Code under Session defaults."
+        @test !haskey(proj.desired_config, "model")
+        # The note is in the chat's history too, so a reload shows it.
+        @test any(m -> m isa BT.NoteMsg && occursin("gpt-6.3-astra", m.text), BT.load_history(model.history))
+        # Said once: the next bring-up has nothing to say.
+        applying = @async BT.apply_session_config!(model; wait = true)
+        @test fetch(applying) === true
+        @test length(notes()) == 2
         # A pick it lists comes first.
         proj.desired_config["model"] = "sonnet"
         applying = @async BT.apply_session_config!(model; wait = true)

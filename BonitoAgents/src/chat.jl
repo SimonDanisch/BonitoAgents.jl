@@ -4491,6 +4491,7 @@ wire_new(model::ChatModel, m::TodoListMsg) = msg_to_dict(m, model.history)
 # A compaction's line opens with its status; `summary_update` follows it to the
 # end (targeted by id — see `onSummaryUpdate` in bonitoagents.js).
 wire_new(::ChatModel, m::SummaryMsg) = msg_to_dict(m)
+wire_new(::ChatModel, m::NoteMsg) = msg_to_dict(m)
 
 # Stream the FULL rendered html of the message-so-far rather than the text
 # delta — so a live agent message reads as proper markdown (lists, headings,
@@ -4676,6 +4677,17 @@ function patch_config_value!(s, cfg_id::AbstractString, value::AbstractString)
     return nothing
 end
 
+# The name the agent gives a permission mode ("Full access" for Codex's
+# `agent-full-access`), as the header lists it.
+function mode_choice_name(model::ChatModel, value::AbstractString)
+    for o in shared(model).session_meta[]
+        o isa AgentClientProtocol.ConfigOption && o.id == "mode" || continue
+        i = findfirst(c -> c.value == value, o.choices)
+        i === nothing || return AgentClientProtocol.choice_label(o, o.choices[i])
+    end
+    return String(value)
+end
+
 # User clicked a config option (model / mode / effort) in the header pill.
 # Apply off-task, serially with bring-up and other picks. Only a confirmed
 # response from the current connection may update the header.
@@ -4763,12 +4775,26 @@ function apply_session_config!(model::ChatModel; wait::Bool = false, submission 
     apply = function ()
         @lock s.config_lock let
             client(s.agent) === cli || return
-            refused = String[]
+            # What this chat saved that the agent does not offer or refused:
+            # (option id, value, why). Said in the transcript once the rest is
+            # applied, with what the chat uses instead.
+            missed = Tuple{String,String,String}[]
+            p = project_of(s)
             for (id, candidates) in effective_session_config(s)
                 current = findfirst(o -> o isa AgentClientProtocol.ConfigOption && o.id == id,
                                     s.session_meta[])
                 current === nothing && continue
                 option = s.session_meta[][current]
+                # The chat's own pick may be another agent's (it keeps them
+                # across a switch) or one the agent stopped listing. It is
+                # forgotten, so this agent's Session default or its own applies
+                # from now on, and the chat says so once rather than on every
+                # bring-up.
+                own = p === nothing ? nothing : get(p.desired_config, id, nothing)
+                if own !== nothing && !any(ch -> ch.value == own, option.choices)
+                    forget_desired_config!(s, id)
+                    push!(missed, (id, own, "is not one $(label(s.agent.provider)) offers"))
+                end
                 i = findfirst(c -> !c.listed || any(ch -> ch.value == c.value, option.choices), candidates)
                 i === nothing && continue
                 val = candidates[i].value
@@ -4781,7 +4807,8 @@ function apply_session_config!(model::ChatModel; wait::Bool = false, submission 
                     # permission mode stops the prompt instead (below).
                     (e isa ErrorException && id != "mode") || rethrow()
                     @warn "the agent refused a saved session setting" project_id = s.project_id id val exception = e
-                    push!(refused, "$(id) $(repr(val)) ($(e.msg))")
+                    val == own && forget_desired_config!(s, id)
+                    push!(missed, (id, val, "was refused by $(label(s.agent.provider)) ($(e.msg))"))
                     continue
                 end
                 client(s.agent) === cli || return
@@ -4792,8 +4819,7 @@ function apply_session_config!(model::ChatModel; wait::Bool = false, submission 
                     confirmed == val || error("The agent did not accept the saved permission mode '$val' (reported '$confirmed').")
                 end
             end
-            isempty(refused) || (s.last_error[] = "The agent did not take the saved " *
-                join(refused, ", ") * ". Pick another in the chat header or under Session defaults.")
+            isempty(missed) || post_note!(s, settings_note(s, missed))
         end
     end
     task = @async try
@@ -4823,6 +4849,36 @@ function persist_desired_config!(model::ChatModel, cfg_id::AbstractString, value
     p.desired_config[String(cfg_id)] = String(value)
     save_projects!(model.state)
     return nothing
+end
+
+function forget_desired_config!(model::ChatModel, cfg_id::AbstractString)
+    p = project_of(model); p === nothing && return nothing
+    delete!(p.desired_config, String(cfg_id))
+    save_projects!(model.state)
+    return nothing
+end
+
+# "This chat's saved mode “bypassPermissions” is not one Codex offers, so it
+# uses “Auto review”." One sentence per setting, with what the session runs on
+# after `apply_session_config!`.
+function settings_note(model::ChatModel, missed)
+    sentences = map(missed) do (id, value, why)
+        option = only(o for o in shared(model).session_meta[]
+                      if o isa AgentClientProtocol.ConfigOption && o.id == id)
+        choice = AgentClientProtocol.current_choice(option)
+        now = choice === nothing ? option.current_value : AgentClientProtocol.choice_label(option, choice)
+        "This chat's saved $(lowercase(option.name)) “$(value)” $(why), so it uses “$(now)”."
+    end
+    return join(sentences, " ") * " Pick another in the chat header, or set one for " *
+        "$(label(shared(model).agent.provider)) under Session defaults."
+end
+
+# A note from BonitoAgents in the transcript, kept with the chat's history.
+function post_note!(model::ChatModel, text::AbstractString)
+    s = shared(model)
+    note = send!(s, NoteMsg(text))
+    append_block(s.chat_session, note)
+    return note
 end
 
 # `upto` is how many chunks the caller is committing (see `process!`); anything
@@ -8031,14 +8087,6 @@ function chat_header(session::Bonito.Session, model::ChatModel)
     usage_node = DOM.span(map(usage_label, model.usage);
         class = map(usage_class, model.usage),
         title = "Context window usage · cumulative session cost")
-    on(session, config_pick) do pick
-        (pick isa AbstractVector || pick isa Tuple) && length(pick) == 2 || return
-        cfg_id, value = String(pick[1]), String(pick[2])
-        isempty(cfg_id) && return
-        apply_config_pick!(model, cfg_id, value) || return
-        # Remember the pick on the thread so resume restores it (claude won't).
-        persist_desired_config!(model, cfg_id, value)
-    end
 
     # ── Status line + the window's progress card ─────────────────────────────
     # ONE transient status for the header's own short actions (a provider
@@ -8050,6 +8098,29 @@ function chat_header(session::Bonito.Session, model::ChatModel)
     # be selected and copied. Both are no-ops outside the unified shell, where
     # `plotpane` is `nothing`.
     header_status = Observable("")
+
+    # A mode picked mid-turn on an agent that applies it only from its next
+    # turn (Codex) says so until the turn ends: the running turn keeps the mode
+    # it started with, guardian reviews included.
+    next_turn_note = Ref("")
+    on(session, config_pick) do pick
+        (pick isa AbstractVector || pick isa Tuple) && length(pick) == 2 || return
+        cfg_id, value = String(pick[1]), String(pick[2])
+        isempty(cfg_id) && return
+        apply_config_pick!(model, cfg_id, value) || return
+        # Remember the pick on the thread so resume restores it (claude won't).
+        persist_desired_config!(model, cfg_id, value)
+        provider = shared(model).agent.provider
+        if cfg_id == "mode" && model.busy_active[] && mode_waits_for_next_turn(provider)
+            next_turn_note[] = "$(mode_choice_name(model, value)) applies from $(label(provider))'s next turn"
+            safe_set!(header_status, next_turn_note[])
+        end
+    end
+    on(session, model.busy_active) do busy
+        busy && return
+        header_status[] == next_turn_note[] && !isempty(next_turn_note[]) && safe_set!(header_status, "")
+        next_turn_note[] = ""
+    end
     pane = model.plotpane
     problem(msg::AbstractString, detail::AbstractString = "") =
         show_problem!(pane, msg, detail)
