@@ -1010,6 +1010,7 @@ class BonitoChat {
         }
         if (this.onEscapeKey) {
             document.removeEventListener('keydown', this.onEscapeKey, true);
+            window.removeEventListener('keydown', this.onEscapeAfterApp);
         }
         if (this.app) {
             this.onDragOver && this.app.removeEventListener('dragover', this.onDragOver);
@@ -3324,6 +3325,10 @@ class BonitoChat {
         this.textInput.addEventListener('paste', this.onPaste);
         this.onDragOver = (e)=>{
             if (!this.dragHasFiles(e)) return;
+            if (e.defaultPrevented) {
+                this.app.classList.remove('bt-drag-over');
+                return;
+            }
             e.preventDefault();
             this.app.classList.add('bt-drag-over');
         };
@@ -3332,8 +3337,9 @@ class BonitoChat {
             this.app.classList.remove('bt-drag-over');
         };
         this.onDrop = (e)=>{
-            e.preventDefault();
             this.app.classList.remove('bt-drag-over');
+            if (e.defaultPrevented) return;
+            e.preventDefault();
             const files = e.dataTransfer?.files;
             if (!files) return;
             for (const f of files)this.attachAdd(f, `dropped-${Date.now()}`);
@@ -3560,10 +3566,22 @@ class BonitoChat {
             const t = e.target;
             const field = t && t.closest && t.closest('input, textarea, select');
             if (t && (t.isContentEditable || field && field !== this.textInput || t.closest && t.closest('.monaco-editor'))) return;
+            if (t && t.closest && t.closest('.bt-embed')) {
+                this.escapeForApp = e;
+                return;
+            }
+            e.preventDefault();
+            this.cancel();
+        };
+        this.onEscapeAfterApp = (e)=>{
+            if (e !== this.escapeForApp) return;
+            this.escapeForApp = null;
+            if (e.defaultPrevented) return;
             e.preventDefault();
             this.cancel();
         };
         document.addEventListener('keydown', this.onEscapeKey, true);
+        window.addEventListener('keydown', this.onEscapeAfterApp);
     }
     cancel(force = false) {
         this.comm.notify({

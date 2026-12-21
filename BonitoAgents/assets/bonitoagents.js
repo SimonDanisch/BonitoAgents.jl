@@ -1171,6 +1171,7 @@ class BonitoChat {
         }
         if (this.onEscapeKey) {
             document.removeEventListener('keydown', this.onEscapeKey, true);
+            window.removeEventListener('keydown', this.onEscapeAfterApp);
         }
         if (this.app) {
             this.onDragOver  && this.app.removeEventListener('dragover',  this.onDragOver);
@@ -4216,8 +4217,12 @@ class BonitoChat {
 
         // Drag-drop — listen on the whole .bt-app so a drop anywhere in
         // the chat counts. dragover MUST preventDefault to enable drop.
+        // A drop zone inside the chat (an app's file list, say) takes a drag
+        // the standard way, by `preventDefault` on dragover and drop; the
+        // chat leaves such a drag to it and attaches nothing.
         this.onDragOver = (e) => {
             if (!this.dragHasFiles(e)) return;
+            if (e.defaultPrevented) { this.app.classList.remove('bt-drag-over'); return; }
             e.preventDefault();
             this.app.classList.add('bt-drag-over');
         };
@@ -4228,8 +4233,9 @@ class BonitoChat {
             this.app.classList.remove('bt-drag-over');
         };
         this.onDrop = (e) => {
-            e.preventDefault();
             this.app.classList.remove('bt-drag-over');
+            if (e.defaultPrevented) return;
+            e.preventDefault();
             const files = e.dataTransfer?.files;
             if (!files) return;
             for (const f of files) this.attachAdd(f, `dropped-${Date.now()}`);
@@ -4502,10 +4508,25 @@ class BonitoChat {
             const field = t && t.closest && t.closest('input, textarea, select');
             if (t && (t.isContentEditable || (field && field !== this.textInput) ||
                       (t.closest && t.closest('.monaco-editor')))) return;
+            // An app shown in the chat (an eval's result, in the transcript or
+            // moved to its own panel) may use ESC itself: to close a menu or a
+            // maximized preview. With the focus in it, the app hears ESC first,
+            // and the turn stops only when the app left the key alone: neither
+            // `preventDefault` nor `stopPropagation`, checked once the key has
+            // bubbled up to the window (onEscapeAfterApp).
+            if (t && t.closest && t.closest('.bt-embed')) { this.escapeForApp = e; return; }
+            e.preventDefault();
+            this.cancel();
+        };
+        this.onEscapeAfterApp = (e) => {
+            if (e !== this.escapeForApp) return;
+            this.escapeForApp = null;
+            if (e.defaultPrevented) return;
             e.preventDefault();
             this.cancel();
         };
         document.addEventListener('keydown', this.onEscapeKey, true);
+        window.addEventListener('keydown', this.onEscapeAfterApp);
     }
 
     // Fire a cancel notification. Used by both the stop button click
