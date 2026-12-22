@@ -70,7 +70,7 @@ mutable struct DevHandle
 end
 
 # The env `dev_server` sets for its worker, and `close` restores.
-const DEV_SERVER_ENV = ("BONITOAGENTS_CONFIG_DIR", "CLAUDE_AGENT_ACP", "BONITOAGENTS_DIE_WITH_PARENT")
+const DEV_SERVER_ENV = ("BONITOAGENTS_CONFIG_DIR", "CLAUDE_AGENT_ACP")
 
 """
     dev_server(; port=nothing, name="dev", auto_open=false) -> DevHandle
@@ -234,19 +234,18 @@ function dev_server(; port::Union{Int,Nothing}             = nothing,
     # this resolves cleanly (a genuinely misconfigured default would surface here,
     # which is the right place for it).
     default_provider()
+    BonitoWorker.write_config!(; server_url = server_url, credential,
+                                projects_root = worker_root, name = actual_name)
     # Tie the worker's lifetime to OURS: `dev_server` is ephemeral (we already
     # atexit-cleanup), so a worker it spawns must not outlive us. We pass our PID;
     # the worker arms `PR_SET_PDEATHSIG` so the KERNEL reaps it when we die — even
     # on an OOM-kill / SIGKILL that skips atexit. Without it, an abnormally-killed
-    # test runner (nworkers=N, OOM) orphans its detached worker subtree. The worker
-    # inherits this var at spawn.
-    ENV["BONITOAGENTS_DIE_WITH_PARENT"] = string(getpid())
-    BonitoWorker.write_config!(; server_url = server_url, credential,
-                                projects_root = worker_root, name = actual_name)
+    # test runner (nworkers=N, OOM) orphans its detached worker subtree.
+    spawn() = BonitoWorker.spawn_worker(; parent = getpid())
     # Behind the proxy the worker trusts Caddy's own CA, and only it; this
     # process keeps the system's.
-    worker_proc, _ = rig === nothing ? BonitoWorker.spawn_worker() :
-        withenv(BonitoWorker.spawn_worker, "JULIA_SSL_CA_ROOTS_PATH" => rig.root_cert)
+    worker_proc, _ = rig === nothing ? spawn() :
+        withenv(spawn, "JULIA_SSL_CA_ROOTS_PATH" => rig.root_cert)
 
     # `closed` guards close() idempotency (the worker lifecycle is the process).
     closed = Threads.Atomic{Bool}(false)

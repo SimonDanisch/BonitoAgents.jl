@@ -12,6 +12,10 @@
     state.projects[][p.id] = p
     # The eval bridge proxies assets through the dashboard's server.
     state.srv = Bonito.Server(Bonito.App(() -> Bonito.DOM.div("x")), "127.0.0.1", 0)
+    # The chat's session, which its MCP asks about at its handshake (dev mode
+    # included: `chat_session`).
+    state.chat_models[p.id] = BT.ChatModel(state, mktempdir(); project_id = p.id,
+        agent = BT.WorkerAgent(state, "worker-a", p.worker_path; project_id = p.id))
     # While `hold[]`, a channel the worker opens is accepted and then parked
     # here instead of served: a server that takes the call and never answers.
     hold = Ref(false)
@@ -39,19 +43,21 @@
         @testset "the MCP process needs no server coordinates" begin
             cfg = Dict("name" => "btworker", "command" => first(Base.julia_cmd().exec),
                 "args" => ["--startup-file=no", "--project=$(dirname(Base.active_project()))", "-e",
-                           "using BonitoMCP; BonitoMCP.run_stdio()"],
-                "env" => [Dict("name" => "BONITOAGENTS_PROJECT_ID", "value" => p.id),
-                          Dict("name" => "BONITOAGENTS_DEV_TOOLS", "value" => "1")])
+                           "using BonitoMCP; BonitoMCP.run_stdio()"])
             launch = JSON.json(Dict("method" => "session/new", "params" => Dict("mcpServers" => [cfg])))
-            configured = JSON.parse(BW.inject_mcp_grant(launch, relay, "agent-1"))
+            configured = JSON.parse(BW.inject_mcp_grant(launch, relay, p.id, "agent-1"))
             entry = only(configured["params"]["mcpServers"])
-            env = Dict(k => v for (k, v) in ENV if !startswith(k, "BONITOAGENTS_"))
+            # Not `Pkg.test`'s JULIA_LOAD_PATH either: it lacks `@stdlib`, and the
+            # MCP's eval workers inherit it (TestKit clears it, when an item that
+            # loads it ran first in this process).
+            env = Dict(k => v for (k, v) in ENV if !startswith(k, "BONITOAGENTS_") && k != "JULIA_LOAD_PATH")
             merge!(env, Dict(e["name"] => e["value"] for e in entry["env"]))
-            # Only the relay's addresses and a grant: no server URL, no secret.
+            # Only the relay's addresses and a grant: no server URL, no secret,
+            # and nothing about the chat (the MCP asks the server: `chat_session`).
             @test sort([k for k in keys(env) if startswith(k, "BONITOAGENTS_")]) ==
                   ["BONITOAGENTS_CONTROL_TOKEN", "BONITOAGENTS_CONTROL_URL",
-                   "BONITOAGENTS_DEV_TOOLS", "BONITOAGENTS_EVAL_TOKEN",
-                   "BONITOAGENTS_PROGRESS_ADDR", "BONITOAGENTS_PROGRESS_TOKEN", "BONITOAGENTS_PROJECT_ID",
+                   "BONITOAGENTS_EVAL_TOKEN",
+                   "BONITOAGENTS_PROGRESS_ADDR", "BONITOAGENTS_PROGRESS_TOKEN",
                    "BONITOAGENTS_VALUES_ADDR"]
             proc[] = open(detach(Cmd(Cmd(String[entry["command"]; entry["args"]]); env)), "r+")
             request(1, "initialize", Dict("protocolVersion" => "2025-06-18", "capabilities" => Dict(),

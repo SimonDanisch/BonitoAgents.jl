@@ -169,8 +169,7 @@ function ensure_eval_host!(state::ServerState, project_id::String, label::String
     @lock lk let
         ws = eval_host_ws(state, project_id, w.worker_id)
         ws === nothing || return ws
-        env = Dict{String,String}("BONITOAGENTS_PROJECT_ID" => project_id)
-        r = open_eval_host_on_worker(state, w.worker_id; project_id, env)
+        r = open_eval_host_on_worker(state, w.worker_id; project_id)
         @info "eval host spawned" project = label worker = w.name pid = r.pid existed = r.existed
         deadline = time() + EVAL_HOST_SPAWN_TIMEOUT_S
         while time() < deadline

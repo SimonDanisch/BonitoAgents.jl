@@ -151,7 +151,7 @@ end
         ccall(:kill, Cint, (Cint, Cint), mcp_pid, 9)
         @test timedwait(() -> !process_running(proc), 30) === :ok
         @test timedwait(() -> !BT.worker_connected(state, wid), 30) === :ok
-        newproc, _ = BW.spawn_worker()
+        newproc, _ = BW.spawn_worker(; parent = getpid())
         @test newproc !== nothing
         z.h.worker_proc = newproc
         @test timedwait(() -> BT.worker_connected(state, wid), 180) === :ok

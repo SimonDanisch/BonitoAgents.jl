@@ -1026,6 +1026,10 @@ function with_mcp_env(f, env::AbstractDict)
         # kill a process it runs under (BonitoWorker `runs_this_worker`);
         # before it did, closing an eval chat killed the whole test run.
         BonitoMCP.start_ctrl_dialback!()   # idempotent while armed
+        # What a real MCP's handshake does: ask the server about its chat (dev
+        # mode, instructions: `chat_session`). Once per grant; a new one
+        # disarmed and forgot the last answer.
+        BonitoMCP.SERVER.control.session === nothing && BonitoMCP.mcp_instructions()
         return f()
     finally
         for (k, v) in prev
@@ -1128,8 +1132,9 @@ function add_worker!(s::TestServer; name::AbstractString = "worker-extra", crede
     url = rig === nothing ? s.h.url : "https://127.0.0.1:$(s.h.state.auth.config.https_port)"
     BonitoWorker.write_config!(; server_url = url, credential,
                                  projects_root = root, name = String(name))
-    proc, _ = rig === nothing ? BonitoWorker.spawn_worker() :
-        withenv(BonitoWorker.spawn_worker, "JULIA_SSL_CA_ROOTS_PATH" => rig.root_cert)
+    spawn() = BonitoWorker.spawn_worker(; parent = getpid())   # dies with this process
+    proc, _ = rig === nothing ? spawn() :
+        withenv(spawn, "JULIA_SSL_CA_ROOTS_PATH" => rig.root_cert)
     prev === nothing ? delete!(ENV, "BONITOAGENTS_CONFIG_DIR") : (ENV["BONITOAGENTS_CONFIG_DIR"] = prev)
     push!(s.extra_workers, (proc = proc, worker_id = worker_id, config = cfg))
     return proc

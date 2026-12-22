@@ -186,10 +186,7 @@
         # The share host crashes: the next visit starts it again. (It and its
         # Julia sessions lead process groups of their own; killed like an
         # out-of-memory kill would.)
-        hosts = [parse(Int, d) for d in readdir("/proc") if all(isdigit, d) &&
-                 isfile("/proc/$d/environ") &&
-                 occursin("BONITOAGENTS_PROJECT_ID=$(BT.SHARES_PROJECT)\0",
-                          try read("/proc/$d/environ", String) catch e; e isa SystemError || rethrow(); "" end)]
+        hosts = [p.pid for p in BT.chat_processes(state, BT.SHARES_PROJECT) if p.kind == "eval host"]
         @test !isempty(hosts)
         foreach(pid -> ccall(:kill, Cint, (Cint, Cint), -Cint(pid), 9), hosts)
         foreach(pid -> ccall(:kill, Cint, (Cint, Cint), Cint(pid), 9), hosts)

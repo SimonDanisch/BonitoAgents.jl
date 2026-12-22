@@ -33,9 +33,10 @@ end
 
 valid_seconds(secs) = secs isa Real && isfinite(secs) && 0 < secs <= 3600
 
-job_request(args::AbstractDict) = merge(
-    Dict{String,Any}(String(k)=>v for (k,v) in args if !startswith(String(k),"_")),
-    Dict{String,Any}("epoch"=>get(ENV,"BONITOAGENTS_PROCESS_EPOCH","")))
+# The session the job belongs to is the server's to say: it knows which session
+# the control channel came from (`MCPChannel.epoch`).
+job_request(args::AbstractDict) =
+    Dict{String,Any}(String(k)=>v for (k,v) in args if !startswith(String(k),"_"))
 
 names_worker(args::AbstractDict) = !isempty(strip(String(get(args,"worker",""))))
 
@@ -122,7 +123,7 @@ jobs on every worker.
     "offset"=>Dict("type"=>"integer","minimum"=>0),
     "max_bytes"=>Dict("type"=>"integer","minimum"=>1,"maximum"=>65536),
     "worker"=>WORKER_ARG),"required"=>["action"]),
-    process_handler;available=()->!isempty(get(ENV,"BONITOAGENTS_PROCESS_EPOCH","")))
+    process_handler;available=()->relay_grant() !== nothing)
 
 register!("bt_sudo", """
 Run a command as root with sudo, when sudo needs the user's password. The chat
@@ -156,7 +157,7 @@ same id after that.
     "ssh"=>Dict("type"=>"string","description"=>"Run on the host of this bt_ssh connection id instead of the worker."),
     "worker"=>WORKER_ARG,
     "seconds"=>Dict("type"=>"number","exclusiveMinimum"=>0,"maximum"=>3600)),"required"=>["id","argv"]),
-    sudo_handler;available=()->!isempty(get(ENV,"BONITOAGENTS_PROCESS_EPOCH","")))
+    sudo_handler;available=()->relay_grant() !== nothing)
 
 register!("bt_ssh", """
 Open an ssh connection that needs a password, a key passphrase or a host key
@@ -185,4 +186,4 @@ bt_sudo on the same worker. It needs this chat's Remote julia switch.
     "label"=>Dict("type"=>"string"),
     "worker"=>WORKER_ARG,
     "seconds"=>Dict("type"=>"number","exclusiveMinimum"=>0,"maximum"=>3600)),"required"=>["id","destination"]),
-    ssh_handler;available=()->!isempty(get(ENV,"BONITOAGENTS_PROCESS_EPOCH","")))
+    ssh_handler;available=()->relay_grant() !== nothing)

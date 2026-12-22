@@ -45,7 +45,7 @@
                               timeout = 45) == true
             @test !TK.eval_js(z, "$(labels_js(pid)).includes('hello_from_tree.txt')")
 
-            proc, _ = BW.spawn_worker()
+            proc, _ = BW.spawn_worker(; parent = getpid())
             @test proc !== nothing
             z.h.worker_proc = proc
             @test timedwait(() -> BT.worker_connected(state, wid), 180) === :ok

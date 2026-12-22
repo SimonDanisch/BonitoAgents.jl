@@ -183,10 +183,12 @@ jsonable(x) = string(x)
 # allow-list because it is the one request/reply path an MCP process has.
 # `app_tools` / `app_call` are how every chat's MCP reaches the apps' tools (apps.jl),
 # and `app_load` how an admin's chat loads an app package (plugins.jl).
+# `session` is how every chat's MCP learns about its chat: instructions, dev
+# mode (remote_app.jl `chat_session`).
 const DEV_OPS          = (:inspect, :logs, :memory, :control, :timings, :console, :wait_input,
                           :remote_eval, :remote_workers, :sync_folder, :sync_folder_v2, :share,
                           :app_tools, :app_call, :app_load, :managed_process, :chat_messaging,
-                          :history, :rules)
+                          :history, :rules, :session)
 const DEV_SECTIONS     = (:overview, :workers, :worker, :projects, :chats, :evals, :settings, :tabs)
 const DEV_CONTROL_OPS  = (:open_chat, :send_message, :restart_chat, :close_chat,
                           :rescan_worker, :continue_project, :set_title)
@@ -208,8 +210,9 @@ success.
 function dev_request(state::ServerState, op::AbstractString, args::AbstractDict,
                      caller::AbstractString = "")
     name = known_or_throw(Symbol(op), DEV_OPS, "dev op")
-    # MCP tool lists are cached by agents and their environment is spawn-time
-    # state. Revocation must be checked against the live project on EVERY call.
+    # MCP tool lists are cached by agents, and what the MCP was told at its
+    # handshake is session-start state (`chat_session`). Revocation must be
+    # checked against the live project on EVERY call.
     if !isempty(caller) && name in (:inspect, :logs, :memory, :control, :timings, :console)
         p = get(state.projects[], String(caller), nothing)
         p !== nothing && p.dev_mode || error("Dev mode is off for this chat. This dev tool is no longer permitted. Use bt_chat for explicitly enabled chat messaging.")
@@ -335,9 +338,9 @@ function project_report(p::ProjectInfo)
         # The two per-chat switches. `dev_mode` in particular is what decides
         # whether a chat's agent gets these very tools, and it was NOT reported
         # here — so the one question a debug chat cannot answer about itself was
-        # "am I actually in dev mode?". It is spawn-time state (see
-        # `refresh_injected_env`), which is exactly the kind you need to be able
-        # to read back.
+        # "am I actually in dev mode?". The MCP asks it at its handshake
+        # (`chat_session`), so it is session-start state, which is exactly the
+        # kind you need to be able to read back.
         "dev_mode"          => p.dev_mode,
         "remote_eval"       => p.remote_eval,
         "chat_messaging"    => p.chat_messaging,
@@ -477,7 +480,6 @@ function dev_section(state::ServerState, ::Val{:settings}, ::String)
         "config_options_known"   => Dict(k => length(v) for (k, v) in state.last_config_options[]),
         "heartbeat_interval"     => state.heartbeat_interval,
         "heartbeat_deadline"     => state.heartbeat_deadline,
-        "server_rules_chars"     => length(rule_doc(state.db, "server")),
     )
 end
 
@@ -957,13 +959,11 @@ Throws by name if there is no such project.
 Writes only on an actual change, so a toggle can be clicked repeatedly without
 rewriting `projects.json` each time.
 
-The caller restarts the chat to refresh tool discovery. The server also checks
-the live flag on each dev-tool request, so disabling it revokes stale calls
-immediately. `mcp_env` bakes
-`BONITOAGENTS_DEV_TOOLS` into the MCP process's environment when it is spawned,
-and `agents_prompt_appendix` composes the briefing into the system prompt at
-`open_session`. A live session may retain old tool names, but the server still
-refuses their calls immediately when the flag is off.
+The caller restarts the chat to refresh tool discovery: the new MCP process
+asks for the flag at its handshake (`chat_session`), and `agents_prompt_appendix`
+composes the briefing at `start!`. A live session may retain old tool names, but
+the server checks the live flag on each dev-tool request, so disabling it
+revokes their calls immediately.
 """
 function set_dev_mode!(state::ServerState, project_id::AbstractString, on::Bool)
     p = dev_project(state, project_id)

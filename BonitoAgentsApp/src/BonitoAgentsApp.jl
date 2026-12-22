@@ -24,9 +24,10 @@ export main
 #
 # USER_DATA is the AppBundler/AppEnv convention for the user data directory;
 # the bundled launcher sets it to the same platform path so app state and the
-# Julia depot cache live under the same root. Honour it here so --data-dir
-# (which sets USER_DATA at runtime) moves all state consistently.
-function data_root()
+# Julia depot cache live under the same root. `--data-dir` names the root
+# explicitly (`data_root(dir)`).
+data_root(dir::AbstractString) = dir
+function data_root(::Nothing)
     haskey(ENV, "USER_DATA") && return ENV["USER_DATA"]
     base = if Sys.iswindows()
         get(ENV, "LOCALAPPDATA", joinpath(homedir(), "AppData", "Local"))
@@ -47,7 +48,7 @@ mutable struct AppHandle
 end
 
 """
-    start_app(; port = nothing) -> AppHandle
+    start_app(; port = nothing, data_dir = nothing) -> AppHandle
 
 Start the BonitoAgents server on loopback and launch a local worker process
 (`bonitoagents worker`) against it. State persists under [`data_root`](@ref)
@@ -110,8 +111,9 @@ function stop_worker_proc!(proc::Base.Process; grace_s::Real = 1.5)
     return
 end
 
-function start_app(; port::Union{Int,Nothing} = nothing)
-    root        = data_root()
+function start_app(; port::Union{Int,Nothing} = nothing,
+                   data_dir::Union{AbstractString,Nothing} = nothing)
+    root        = data_root(data_dir)
     state_dir   = mkpath(joinpath(root, "state"))
     working_dir = mkpath(joinpath(root, "working"))
     worker_cfg  = mkpath(joinpath(root, "worker-config"))
@@ -197,7 +199,7 @@ function open_browser(url::String)
 end
 
 """
-    desktop(; port = nothing, window = true)
+    desktop(; port = nothing, window = true, data_dir = nothing)
 
 Run the BonitoAgents desktop app: server + local worker + dashboard. With
 `window = true` (default) the dashboard is opened in the user's default browser;
@@ -205,8 +207,9 @@ with `window = false` only the URL is printed (headless / CI). Either way it
 blocks until Ctrl+C (or `close` from elsewhere), then shuts the server down.
 This is what `julia -m BonitoAgentsApp` runs.
 """
-function desktop(; port::Union{Int,Nothing} = nothing, window::Bool = true)
-    h = start_app(; port)
+function desktop(; port::Union{Int,Nothing} = nothing, window::Bool = true,
+                 data_dir::Union{AbstractString,Nothing} = nothing)
+    h = start_app(; port, data_dir)
     try
         window && open_browser(h.url)
         println("BonitoAgents running at $(h.url) — Ctrl+C to stop.")
@@ -269,20 +272,21 @@ parse_opts(args) = BonitoAgents.parse_server_args(collect(String, args))
 function run_desktop(args)
     port = nothing
     window = true
+    data_dir = nothing
     for arg in args
         if arg == "--no-window"
             window = false
         elseif startswith(arg, "--port=")
             port = parse(Int, split(arg, '='; limit = 2)[2])
         elseif startswith(arg, "--data-dir=")
-            ENV["USER_DATA"] = split(arg, '='; limit = 2)[2]
+            data_dir = String(split(arg, '='; limit = 2)[2])
         else
             println(stderr, "Unknown desktop argument: $arg\n")
             print(stderr, USAGE)
             return 1
         end
     end
-    desktop(; port, window)
+    desktop(; port, window, data_dir)
     return 0
 end
 
@@ -293,8 +297,7 @@ end
 # `-m BonitoAgents`) had no log file at all.
 function run_server(args)
     opts = parse_opts(args)
-    haskey(opts, "data-dir") && (ENV["USER_DATA"] = opts["data-dir"])
-    root = data_root()
+    root = data_root(get(opts, "data-dir", nothing))
     BonitoAgents.start_server(opts;
         state_dir   = mkpath(joinpath(root, "state")),
         working_dir = mkpath(joinpath(root, "working")))
@@ -306,14 +309,13 @@ end
 # (reconnect-forever), so it blocks until interrupted.
 function run_worker(args)
     opts = parse_opts(args)
-    haskey(opts, "data-dir") && (ENV["USER_DATA"] = opts["data-dir"])
     for req in ("server-url",)
         haskey(opts, req) && !isempty(opts[req]) && continue
         println(stderr, "worker: --$req is required\n")
         print(stderr, USAGE)
         return 1
     end
-    root     = data_root()
+    root     = data_root(get(opts, "data-dir", nothing))
     projects = get(opts, "projects-root", mkpath(joinpath(root, "projects")))
     ENV["BONITOAGENTS_CONFIG_DIR"] = mkpath(joinpath(root, "worker-config"))
     # A daemon that owns its stdout, same as the server mode above: without this

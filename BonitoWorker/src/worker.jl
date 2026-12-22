@@ -632,7 +632,7 @@ function run_agent_session(w::Worker, ch::WorkerLink.LinkChannel, header::Abstra
         try
             channel_ready(ch)
             cut = ReplayCut()   # both directions: a replay tail the server asks for
-            to_agent   = @async relay_ws_to_proc(ch, proc, relay, owner; cut)
+            to_agent   = @async relay_ws_to_proc(ch, proc, relay, project_id, owner; cut)
             from_agent = @async relay_proc_to_ws(proc, ch; cut)
             try
                 wait(to_agent)

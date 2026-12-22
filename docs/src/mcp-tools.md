@@ -505,8 +505,8 @@ bt_rules(action="list")
 bt_rules(action="propose", scope="user", rule="Never push without asking.")
 ```
 
-Besides the built-in workflow guidance, every agent is told the server's rules
-(Settings, admins), its user's (Settings, for all their chats), its project
+Besides the built-in workflow guidance, every agent is told its user's rules
+(Settings → All my chats), its project
 folder's (the chat's ⋯ → Rules, for every chat in a folder of that name on any
 worker) and the `AGENTS.md`, else `CLAUDE.md`, of each package the project
 develops in `dev/`, which the worker reads when the session starts. `list`

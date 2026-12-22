@@ -100,6 +100,16 @@ end
         @test registered
         st = h.state
         wid = first(keys(st.workers[]))
+        # What a chat's MCP is told at its handshake (`chat_session`).
+        function told(st, id)
+            st.chat_models[id] = BT.ChatModel(st, mktempdir(); project_id = id,
+                agent = BT.WorkerAgent(st, wid, "/p"; project_id = id))
+            try
+                return BT.dev_request(st, "session", Dict{String,Any}(), id)
+            finally
+                delete!(st.chat_models, id)
+            end
+        end
 
         @testset "overview describes this process" begin
             o = BT.dev_request(st, "inspect", Dict("section" => "overview"))
@@ -361,7 +371,7 @@ end
                 @test me["source_checkout"] == root
 
                 # `dev_mode` is the ONLY thing that hands out the tools…
-                @test haskey(BT.mcp_env(st, p.id), "BONITOAGENTS_DEV_TOOLS")
+                @test told(st, p.id)["dev_tools"]
                 @test occursin("Debugging BonitoAgents itself",
                                BT.agents_prompt_appendix(st, p.id))
 
@@ -371,54 +381,37 @@ end
                 other = BT.ProjectInfo("plain-at-root", "BonitoAgents", wid,
                                        mktempdir(), root, BT.now(BT.UTC))
                 st.projects[]["plain-at-root"] = other
-                @test !haskey(BT.mcp_env(st, "plain-at-root"), "BONITOAGENTS_DEV_TOOLS")
+                @test !told(st, "plain-at-root")["dev_tools"]
                 @test !occursin("Debugging BonitoAgents itself",
                                 BT.agents_prompt_appendix(st, "plain-at-root"))
             end
         end
 
-        @testset "a restart re-derives the MCP env, it does not reuse the old one" begin
-            # The bug this pins: `WorkerAgent` stored the env `mcp_env`
-            # produced at its FIRST bring-up, and a restart re-`start!`s that
-            # same object. So flipping "Dev mode" (which persists the flag and
-            # restarts) composed the briefing into the system prompt — that is
-            # read live at every `start!` — while the `bt_dev_*` tools never
-            # arrived, because the MCP was respawned with the ORIGINAL
-            # environment. No number of restarts could fix it; only closing and
-            # reopening the chat. Both halves must be derived, not one of each.
-            # Enabling dev mode builds a briefing by statting the project's
-            # directory on its worker. Use this suite's real connected worker.
+        @testset "a restart's MCP is told the chat's dev mode as it is then" begin
+            # The bug this pins: `WorkerAgent` stored the MCP environment of its
+            # FIRST bring-up, and a restart re-`start!`s that same object. So
+            # flipping "Dev mode" (which persists the flag and restarts) composed
+            # the briefing into the system prompt, read live at every `start!`,
+            # while the `bt_dev_*` tools never arrived. Now the MCP asks the
+            # server at its handshake, for the SAME agent object.
             baked = BT.ProjectInfo("baked-env", "proj", wid,
                                    mktempdir(), mktempdir(), BT.now(BT.UTC))
             st.projects[]["baked-env"] = baked
-            stale = [BT.AgentClientProtocol.MCPServer(
-                         BT.INJECTED_MCP_NAME, "/usr/bin/julia";
-                         args = ["-e", "using BonitoMCP"],
-                         env  = BT.mcp_env(st, "baked-env"))]
-            @test !haskey(only(stale).env, "BONITOAGENTS_DEV_TOOLS")
-
+            agent = BT.WorkerAgent(st, wid, baked.worker_path; project_id = "baked-env")
+            st.chat_models["baked-env"] = BT.ChatModel(st, mktempdir(); project_id = "baked-env", agent)
+            asked() = BT.dev_request(st, "session", Dict{String,Any}(), "baked-env")["dev_tools"]
+            try
+                @test !asked()
+                BT.set_dev_mode!(st, "baked-env", true)
+                @test asked()
+                # Revoking travels the same way, or "Dev mode: off" would leave
+                # the tools attached until the chat was closed.
+                BT.set_dev_mode!(st, "baked-env", false)
+                @test !asked()
+            finally
+                delete!(st.chat_models, "baked-env")
+            end
             BT.set_dev_mode!(st, "baked-env", true)
-            fresh = BT.refresh_injected_env(stale, st, "baked-env", "rules")
-            @test haskey(only(fresh).env, "BONITOAGENTS_DEV_TOOLS")
-            # Only the ENVIRONMENT is re-derived; how to launch it is the
-            # worker's business and must survive untouched.
-            @test only(fresh).command == "/usr/bin/julia"
-            @test only(fresh).args == ["-e", "using BonitoMCP"]
-
-            # Revoking travels the same way, or "Dev mode: off" would leave the
-            # tools attached until the chat was closed.
-            BT.set_dev_mode!(st, "baked-env", false)
-            @test !haskey(only(BT.refresh_injected_env(stale, st, "baked-env", "rules")).env,
-                          "BONITOAGENTS_DEV_TOOLS")
-
-            # An MCP server we did NOT inject never gets handed the secret, and
-            # a bring-up that matched no project keeps what it had (deriving from
-            # an empty id would blank the project id the MCP dials back with).
-            BT.set_dev_mode!(st, "baked-env", true)
-            mixed = vcat(stale, [BT.AgentClientProtocol.MCPServer("theirs", "/bin/true")])
-            got = BT.refresh_injected_env(mixed, st, "baked-env", "rules")
-            @test isempty(only(s for s in got if s.name == "theirs").env)
-            @test BT.refresh_injected_env(mixed, st, "", "rules") === mixed
 
             # And the flag is READABLE — not being reported is what made "am I
             # actually in dev mode?" the one question a debug chat could not
@@ -466,13 +459,13 @@ end
             hand = BT.ProjectInfo("hand-enabled", "SomeApp", wid,
                                   mktempdir(), mktempdir(), BT.now(BT.UTC))
             st.projects[]["hand-enabled"] = hand
-            @test !haskey(BT.mcp_env(st, "hand-enabled"), "BONITOAGENTS_DEV_TOOLS")
+            @test !told(st, "hand-enabled")["dev_tools"]
 
             @test BT.set_dev_mode!(st, "hand-enabled", true).dev_mode
-            @test haskey(BT.mcp_env(st, "hand-enabled"), "BONITOAGENTS_DEV_TOOLS")
+            @test told(st, "hand-enabled")["dev_tools"]
 
             @test !BT.set_dev_mode!(st, "hand-enabled", false).dev_mode
-            @test !haskey(BT.mcp_env(st, "hand-enabled"), "BONITOAGENTS_DEV_TOOLS")
+            @test !told(st, "hand-enabled")["dev_tools"]
 
             # Idempotent (the toggle can be clicked repeatedly), and it names a
             # project it can't find rather than quietly doing nothing — a silent
@@ -527,9 +520,10 @@ end
     names() = [t.name for t in BonitoMCP.available_tools()]
     dev = ("bt_dev_inspect", "bt_dev_logs", "bt_dev_memory", "bt_dev_control",
            "bt_dev_timings", "bt_dev_console")
-    had = get(ENV, "BONITOAGENTS_DEV_TOOLS", nothing)
+    # What the server said at the handshake (`chat_session`).
+    had = BonitoMCP.SERVER.control.session
     try
-        delete!(ENV, "BONITOAGENTS_DEV_TOOLS")
+        BonitoMCP.SERVER.control.session = nothing      # never asked: none
         @test !any(in(names()), dev)
         # They're still REGISTERED — the registry is baked at precompile time, so
         # the gate has to be a runtime check.
@@ -537,16 +531,14 @@ end
         # The normal tools are unaffected either way.
         @test "bt_julia_eval" in names()
 
-        ENV["BONITOAGENTS_DEV_TOOLS"] = "1"
+        BonitoMCP.SERVER.control.session = Dict{String,Any}("dev_tools" => true)
         @test all(in(names()), dev)
         @test "bt_julia_eval" in names()
 
-        # Only an exact "1" opens the gate.
-        ENV["BONITOAGENTS_DEV_TOOLS"] = "0"
+        BonitoMCP.SERVER.control.session = Dict{String,Any}("dev_tools" => false)
         @test !any(in(names()), dev)
     finally
-        had === nothing ? delete!(ENV, "BONITOAGENTS_DEV_TOOLS") :
-                          (ENV["BONITOAGENTS_DEV_TOOLS"] = had)
+        BonitoMCP.SERVER.control.session = had
     end
 end
 

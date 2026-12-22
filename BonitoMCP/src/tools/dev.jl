@@ -8,9 +8,10 @@
 #
 # Gating: the tools are registered unconditionally (the registry is baked at
 # precompile time — see `Tool.available`) and made VISIBLE only when the server
-# injected `BONITOAGENTS_DEV_TOOLS=1` into this process's environment, which it
-# does for the debug project alone. A normal chat's agent never sees them in
-# `tools/list`, and can't call them by guessing the name either.
+# said the chat is in dev mode, when this process asked at its handshake
+# (`chat_session`). A normal chat's agent never sees them in `tools/list`, and
+# can't call them by guessing the name either; the server checks the live flag
+# on every call regardless.
 #
 # Why the agent needs them at all: the debug chat's cwd is the BonitoAgents
 # CHECKOUT, so the agent can already read and edit the source and run git. What
@@ -18,16 +19,16 @@
 # chats are bound, what the eval bridges are holding, whether memory grew over
 # the last ten minutes. That's what these add.
 
-const DEV_TOOLS_ENV = "BONITOAGENTS_DEV_TOOLS"
-
 """
     dev_tools_enabled() -> Bool
 
-Whether this MCP process is serving a debug chat. Read from the environment on
-every call (not memoised into a const): the value is a property of the process
-we were spawned into, and a `const` would be frozen at precompile time.
+Whether this MCP process is serving a debug chat, as the server said when it was
+asked (`chat_session`, at the handshake). Not asked here: listing the tools must
+not wait on a server that does not answer. Never outside BonitoAgents.
 """
-dev_tools_enabled() = get(ENV, DEV_TOOLS_ENV, "") == "1"
+dev_tools_enabled() = dev_tools_enabled(SERVER.control.session)
+dev_tools_enabled(::Nothing) = false
+dev_tools_enabled(session::AbstractDict) = session["dev_tools"] === true
 
 # Every dev tool answers with one JSON blob. JSON rather than a prose summary
 # because the agent is going to compare two readings of it (before/after a GC, or

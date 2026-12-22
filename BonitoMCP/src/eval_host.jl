@@ -38,26 +38,26 @@
 # session manager down, which kills the eval workers and what they spawned.
 
 const HOST_ORPHAN_S   = 600.0
-const HOST_ENV_WORKER = "BONITOAGENTS_EVAL_HOST_WORKER"
 const HOST_OPS        = ("eval", "continue", "interrupt", "restart", "sessions", "runs", "values",
                          "share_app", "shutdown")
 
 # Which worker this process runs on, when it is an eval host ("" otherwise).
-host_worker_id() = get(ENV, HOST_ENV_WORKER, "")
+host_worker_id() = SERVER.control.host_worker
 
 """
-    run_eval_host()
+    run_eval_host(worker_id)
 
-Serve evals for one chat from THIS worker until told to shut down. Reads the same
-`BONITOAGENTS_*` environment the stdio server uses, plus `$(HOST_ENV_WORKER)`
-(the id of the worker this process runs on, set by the BonitoWorker daemon that
-spawned it). Blocks; returns after the shutdown.
+Serve evals for one chat from THIS worker, `worker_id`, until told to shut down.
+The BonitoWorker daemon that spawns it passes its id in the command; the relay
+grant comes the way the stdio server's does (`take_relay_grant!`). Blocks;
+returns after the shutdown.
 """
-function run_eval_host()
-    isempty(host_worker_id()) && error("run_eval_host: $(HOST_ENV_WORKER) is not set")
+function run_eval_host(worker_id::AbstractString)
+    isempty(worker_id) && throw(ArgumentError("run_eval_host: no worker id"))
     take_relay_grant!() === nothing && error("run_eval_host: no local worker relay (BONITOAGENTS_CONTROL_URL is not set)")
     SERVER.control.task === nothing || error("run_eval_host: this process already has a control channel")
-    log_info("eval host on worker $(host_worker_id())")
+    SERVER.control.host_worker = String(worker_id)
+    log_info("eval host on worker $(worker_id)")
     start_ctrl_dialback!()
     try
         watch_host_orphaned()

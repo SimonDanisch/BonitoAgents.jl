@@ -2,9 +2,9 @@ register!("bt_rules", """
 The rules this chat's agent follows beyond the built-in ones, and a way to
 propose new ones.
 
-action="list": the server's rules, the user's (for all their chats), this
-folder's (for every chat in a project folder of this name) and which packages
-in dev/ bring their own AGENTS.md or CLAUDE.md. All of them are already in your
+action="list": the user's rules (for all their chats), this folder's (for
+every chat in a project folder of this name) and which packages in dev/ bring
+their own AGENTS.md or CLAUDE.md. All of them are already in your
 instructions; read them here after a long session.
 
 action="propose": when the user states a lasting rule or preference ("never

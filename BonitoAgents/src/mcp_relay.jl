@@ -9,13 +9,19 @@ mutable struct MCPChannel
     const channel::WorkerLink.LinkChannel
     const project_id::String
     const host_worker::String     # "" for a chat's own MCP
+    # The chat's session as it was when a chat's own MCP connected
+    # (`managed_process_epoch`): a job it starts belongs to that session, and is
+    # refused once the session ended. "" for an eval host.
+    const epoch::String
     const pending::Set{String}
     closed::Bool
 end
 
 MCPChannel(state::ServerState, channel::WorkerLink.LinkChannel, project_id::AbstractString,
            host_worker::AbstractString) =
-    MCPChannel(state, channel, String(project_id), String(host_worker), Set{String}(), false)
+    MCPChannel(state, channel, String(project_id), String(host_worker),
+               isempty(host_worker) ? managed_process_epoch(state, project_id) : "",
+               Set{String}(), false)
 
 # A chat may have several MCP clients (for example, one per agent thread).
 # Connection ownership stays with each client; sharing a chat never replaces it.

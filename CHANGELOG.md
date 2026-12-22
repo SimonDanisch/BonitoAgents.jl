@@ -15,9 +15,10 @@ pieces fit together.
   reads its own history, including what came before a compaction. With **Search
   other chats** in its ⋯ menu it also reads your other chats, and those marked
   **Private history** stay out.
-- Rules for agents at three levels: the server's (Settings, admins), your own
-  for all your chats (Settings), and a project folder's for every chat in a
-  folder of that name on any worker (the chat's ⋯ → Rules). Each package the
+- Rules for agents at two levels: your own for all your chats (Settings → All
+  my chats), and a project folder's for every chat in a folder of that name on
+  any worker (the chat's ⋯ → Rules). A server's `AGENTS.md` joins the rules of
+  each of its users once. Each package the
   project develops in `dev/` brings its own `AGENTS.md` (else `CLAUDE.md`), read
   from the worker when a session starts. ⋯ → Rules also shows exactly what the
   chat's agent is told. When you state a rule, the agent can propose it with
@@ -66,6 +67,18 @@ pieces fit together.
 
 ### Fixed
 
+- A chat whose project develops many packages in `dev/` has its `bt_*` tools
+  again. Its instructions, rule files included, went to the MCP server in one
+  environment variable, and past Linux's 128 KiB for one variable the server did
+  not start at all. The MCP server now asks the server for them.
+- No information travels in environment variables between BonitoAgents' own
+  processes any more. A chat's MCP server is launched with only its grant to
+  the worker's relay, and asks the server for its instructions and dev mode; the
+  server ties a job to the session whose channel asked for it. An eval host gets
+  its worker in its command, a restarted worker its log and parent flags, and a
+  `bt_process` job on Windows its command on its input instead of one variable
+  (at most 32 KiB there). The eval workers and jobs a chat starts no longer
+  inherit the chat's settings.
 - A chat no longer replaces its transcript with the agent's own record when it
   resumes. Whenever the two did not line up (after a compaction, a restart, a
   reload of only the last 200 messages), the old version rebuilt the chat from

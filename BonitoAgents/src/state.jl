@@ -788,7 +788,6 @@ function ServerState(; state_dir::String,
     mkpath(working_dir)
     db = ServerDB(joinpath(state_dir, "bonitoagents.sqlite"))
     import_chat_dirs!(db, joinpath(state_dir, "chats"))
-    import_agents_md!(db, state_dir)
     s = ServerState(
         ReentrantLock(),
         state_dir, working_dir, db,
@@ -848,6 +847,7 @@ function ServerState(; state_dir::String,
     load_discovered!(s)
     load_worker_credentials!(s)
     load_accounts!(s)
+    move_server_rules!(s)     # needs the accounts and the chats' owners
     load_invites!(s)
     load_shares!(s)
     load_settings!(s; manage_harnesses)

@@ -1,6 +1,6 @@
-# The rules agents get beyond their chat: the server's, a user's, a folder's,
-# kept in the server's database, and the rule files of the packages a project
-# develops in dev/, read by its worker. `agents_prompt_appendix` composes them.
+# The rules agents get beyond their chat: a user's and a folder's, kept in the
+# server's database, and the rule files of the packages a project develops in
+# dev/, read by its worker. `agents_prompt_appendix` composes them.
 @testitem "unit:rules" tags = [:unit] begin
     using Test, Dates
     using BonitoAgents, BonitoWorker
@@ -8,7 +8,7 @@
 
     @testset "one text per scope, kept in the database" begin
         state = BA.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
-        @test BA.rule_doc(state.db, "server") == ""
+        @test BA.rule_doc(state.db, "user", "alice") == ""
         BA.store_rule_doc!(state.db, "user", "alice", "  never push without asking  \n"; by = "alice")
         BA.store_rule_doc!(state.db, "user", "bob", "bob's rule"; by = "bob")
         @test BA.rule_doc(state.db, "user", "alice") == "never push without asking"
@@ -16,21 +16,41 @@
         @test BA.rule_doc(state.db, "user", "alice") == "push only when asked"
         @test BA.rule_doc(state.db, "user", "bob") == "bob's rule"
         @test_throws ArgumentError BA.store_rule_doc!(state.db, "chat", "x", "y"; by = "alice")
+        # There are no rules for every chat on the server: each person has theirs.
+        @test_throws ArgumentError BA.store_rule_doc!(state.db, "server", "", "y"; by = "admin")
         # A restart reads them back.
         again = BA.ServerState(; state_dir = state.state_dir, working_dir = state.working_dir)
         @test BA.rule_doc(again.db, "user", "alice") == "push only when asked"
     end
 
-    @testset "AGENTS.md from before the database becomes the server's rules once" begin
+    @testset "the server's rules join every user's, once" begin
+        # A server from before: rules for every chat in the database, and the
+        # AGENTS.md they were taken from beside it.
+        dir = mktempdir()
+        db = BA.ServerDB(joinpath(dir, "bonitoagents.sqlite"))
+        BA.exec!(db.db, """INSERT INTO rule_docs (scope, target, text, updated, updated_by)
+                           VALUES ('server', '', 'SERVER RULE', '', 'admin')""")
+        BA.store_rule_doc!(db, "user", "alice", "ALICE RULE"; by = "alice")
+        close(db)
+        write(joinpath(dir, "AGENTS.md"), "OLD FILE RULE")
+        state = BA.ServerState(; state_dir = dir, working_dir = mktempdir())
+        admin = BA.default_owner(state.auth)
+        @test BA.rule_doc(state.db, "user", "alice") == "SERVER RULE\n\nALICE RULE"
+        @test BA.rule_doc(state.db, "user", admin) == "SERVER RULE"
+        @test !isfile(joinpath(dir, "AGENTS.md")) && isfile(joinpath(dir, "AGENTS.md.moved"))
+        close(state.db)
+        # Once: a restart moves nothing again.
+        again = BA.ServerState(; state_dir = dir, working_dir = mktempdir())
+        @test BA.rule_doc(again.db, "user", "alice") == "SERVER RULE\n\nALICE RULE"
+        @test BA.rule_doc(again.db, "user", admin) == "SERVER RULE"
+        close(again.db)
+
+        # From before the database: only the file.
         dir = mktempdir()
         write(joinpath(dir, "AGENTS.md"), "## House rules\nBe pedantic.\n")
         state = BA.ServerState(; state_dir = dir, working_dir = mktempdir())
-        @test BA.rule_doc(state.db, "server") == "## House rules\nBe pedantic."
-        # Edited in the settings afterwards: a restart does not take the file again.
-        BA.store_rule_doc!(state.db, "server", "", "Edited."; by = "admin")
-        again = BA.ServerState(; state_dir = dir, working_dir = mktempdir())
-        @test BA.rule_doc(again.db, "server") == "Edited."
-        @test isfile(joinpath(dir, "AGENTS.md"))              # left for the version before
+        @test BA.rule_doc(state.db, "user", BA.default_owner(state.auth)) == "## House rules\nBe pedantic."
+        @test isfile(joinpath(dir, "AGENTS.md.moved"))
     end
 
     @testset "the worker reads dev/<package>/AGENTS.md, else CLAUDE.md" begin
@@ -75,10 +95,9 @@
         state.projects[][p.id] = p
         plain = BA.agents_prompt_appendix(state, p.id)
         # Nothing written yet: the built-in rules and where the chat works.
-        @test plain == BA.agents_prompt_appendix(state) * "\n\n" * BA.where_section(state, p)
+        @test plain == BA.BUILTIN_AGENT_RULES * "\n\n" * BA.where_section(state, p)
         @test occursin("Project folder: `/w/AgentsDev` on the worker w1.", plain)
         @test !occursin("# Rules", plain)
-        BA.store_rule_doc!(state.db, "server", "", "SERVER RULE"; by = "admin")
         BA.store_rule_doc!(state.db, "user", "alice", "USER RULE"; by = "alice")
         BA.store_rule_doc!(state.db, "user", "bob", "BOB RULE"; by = "bob")
         BA.store_rule_doc!(state.db, "folder", "AgentsDev", "FOLDER RULE"; by = "alice")
@@ -89,7 +108,7 @@
                                BA.RuleFile("", "CLAUDE.md", "HOME RULE", false))
         text = BA.agents_prompt_appendix(state, p.id; files)
         @test startswith(text, BA.BUILTIN_AGENT_RULES)
-        order = [findfirst(m, text).start for m in ("SERVER RULE", "# Rules from the user", "USER RULE",
+        order = [findfirst(m, text).start for m in ("# Rules from the user", "USER RULE",
             "# Rules for the AgentsDev folder", "FOLDER RULE", "# Rules of this project (CLAUDE.md)",
             "PROJECT FILE RULE", "# Rules of Mantle (dev/Mantle/AGENTS.md)", "PACKAGE RULE", "LONG RULE")]
         @test issorted(order)
@@ -103,8 +122,6 @@
         @test !occursin("PROJECT FILE RULE", BA.agents_prompt_appendix(state, p.id; files))
         @test occursin("PACKAGE RULE", BA.agents_prompt_appendix(state, p.id; files))
         p.provider = claude
-        # The MCP briefing a chat is created with carries the same rules.
-        @test occursin("FOLDER RULE", BA.mcp_env(state, p.id)["BONITOAGENTS_INSTRUCTIONS"])
         # A worker that is not connected has no rule files to give.
         none = BA.worker_rules(state, p)
         @test isempty(none.packages) && none.folder === nothing && none.home === nothing

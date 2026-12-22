@@ -9,7 +9,7 @@
 #
 #   1. Stand up a minimal WS server in this process speaking the worker link
 #      (`/w`) — no Bonito, no BonitoAgents dep.
-#   2. Spawn BonitoWorker as a real subprocess via worker_standalone.jl.
+#   2. Spawn BonitoWorker as a real subprocess with `connect_and_serve`, configured in its command.
 #   3. Take the worker's hello and welcome it onto a link.
 #   4. Open an `acp` channel on that link, as the server does for a session.
 #   5. The worker spawns the real `claude-agent-acp` and answers `{ok: true}`.
@@ -121,36 +121,31 @@ end
 
     # ── Spawn BonitoWorker subprocess ────────────────────────────────────────
     julia_bin   = joinpath(Sys.BINDIR::String, Base.julia_exename())
-    pkg_root    = normpath(joinpath(@__DIR__, ".."))
-    standalone  = joinpath(pkg_root, "src", "worker_standalone.jl")
-    # Spawn against the ACTIVE test env, not `pkg_root`. BonitoWorker's own
-    # Project.toml is a dependency DECLARATION with no Manifest, so a subprocess
-    # pointed at it can't resolve HTTP. That used to work only because Pkg's
-    # sandbox leaked JULIA_LOAD_PATH through `copy(ENV)`; once test/Project.toml
-    # existed the leak went away and the worker died with "Package HTTP ... does
-    # not seem to be installed" before it could send hello. The test env is a
-    # real instantiated env that contains BonitoWorker, so use that.
+    # Spawn against the ACTIVE test env, not BonitoWorker's own folder.
+    # BonitoWorker's own Project.toml is a dependency DECLARATION with no
+    # Manifest, so a subprocess pointed at it can't resolve HTTP. That used to
+    # work only because Pkg's sandbox leaked JULIA_LOAD_PATH through `copy(ENV)`;
+    # once test/Project.toml existed the leak went away and the worker died with
+    # "Package HTTP ... does not seem to be installed" before it could send
+    # hello. The test env is a real instantiated env that contains BonitoWorker.
     worker_env  = dirname(Base.active_project())
-    env         = copy(ENV)
-    env["BONITOAGENTS_WORKER_CREDENTIAL"] = credential
-    env["BONITOAGENTS_SERVER_URL"]    = server_url
-    env["BONITOAGENTS_PROJECTS_ROOT"] = projects_root
-
-    # The kernel-level backstop, and the only one that holds when our own
-    # teardown doesn't: `connect_and_serve` arms PR_SET_PDEATHSIG with this pid,
-    # so a worker still alive when THIS process exits is reaped by the kernel.
-    # A worker that outlives the suite is ~500 MB, and nothing else reaps it —
-    # it carries a test credential and a temp projects root nobody looks at again.
-    env["BONITOAGENTS_DIE_WITH_PARENT"] = string(getpid())
+    # Everything it needs is in its command. `parent` is the kernel-level
+    # backstop, and the only one that holds when our own teardown doesn't:
+    # `connect_and_serve` arms PR_SET_PDEATHSIG with this pid, so a worker still
+    # alive when THIS process exits is reaped by the kernel. A worker that
+    # outlives the suite is ~500 MB, and nothing else reaps it — it carries a
+    # test credential and a temp projects root nobody looks at again.
+    serve = "using BonitoWorker; BonitoWorker.connect_and_serve(; " *
+            "server_url = $(repr(server_url)), credential = $(repr(credential)), " *
+            "projects_root = $(repr(projects_root)), parent = $(getpid()))"
 
     worker_log  = tempname() * ".log"
-    worker_cmd  = Cmd(`$julia_bin --project=$worker_env --startup-file=no $standalone`)
+    worker_cmd  = Cmd(`$julia_bin --project=$worker_env --startup-file=no -e $serve`)
     println("[real-agent] spawning worker subprocess; log -> ", worker_log)
     # `detach` puts the worker in its own process group, like a real install —
     # which is also what makes the group signal in `kill_proc!` OURS to send
     # (it refuses to signal the group the test runner itself sits in).
-    worker_proc = run(pipeline(detach(setenv(worker_cmd, env));
-                                stdout = worker_log, stderr = worker_log);
+    worker_proc = run(pipeline(detach(worker_cmd); stdout = worker_log, stderr = worker_log);
                        wait = false)
     println("[real-agent] worker pid=", getpid(worker_proc))
 
@@ -237,8 +232,8 @@ end
         end
 
         # ── Step 4: the agent did not inherit the worker's credentials ───────
-        # This worker runs env-driven, so its own ENV holds the credential and the
-        # server's URL; the agent (and with it its MCP and eval workers) must not.
+        # This worker has the credential and the server's URL in its command;
+        # the agent (and with it its MCP and eval workers) must not have them.
         # Everything below the worker process: the agent and what it spawned.
         # (Not by the owner mark: this worker runs with the machine's default
         # worker id, which an installed worker's agents carry too.)

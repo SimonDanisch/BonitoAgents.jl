@@ -70,11 +70,17 @@ end
 #          reconnect boundary instead of retrying forever.
 #   ws   — the live socket, set only while connected (see ctrl_dial_loop);
 #          nothing when no server is attached (then sends no-op).
+#   host_worker — the worker this process serves evals on as an eval host
+#          (`run_eval_host`); "" for a chat's own MCP.
+#   session — what the server told this chat's MCP about its chat (`chat_session`);
+#          nothing until asked.
 mutable struct ControlChannel
     grant::Union{RelayGrant,Nothing}
     task::Union{Task,Nothing}
     stop::Bool
     ws::Any
+    host_worker::String
+    session::Union{Dict{String,Any},Nothing}
     # Outbound request bookkeeping for the dev tools: dev_id → reply channel.
     # Empty in every normal MCP process (nothing calls the server), so this costs
     # a dict allocation and nothing else.
@@ -83,8 +89,8 @@ mutable struct ControlChannel
     next_id::Threads.Atomic{Int}
 end
 ControlChannel() =
-    ControlChannel(nothing, nothing, false, nothing, Dict{Int,Channel{Any}}(), ReentrantLock(),
-                   Threads.Atomic{Int}(0))
+    ControlChannel(nothing, nothing, false, nothing, "", nothing, Dict{Int,Channel{Any}}(),
+                   ReentrantLock(), Threads.Atomic{Int}(0))
 
 # Best-effort JSON send over the control socket. Returns false (never throws) if
 # no socket is up or the send fails — the caller (a live-display forwarder) must
@@ -174,6 +180,8 @@ function reset_ctrl_dialback!()
     SERVER.control.task  = nothing
     SERVER.control.ws    = nothing
     SERVER.control.grant = nothing
+    SERVER.control.host_worker = ""
+    SERVER.control.session = nothing
     SERVER.control.stop  = false
     return nothing
 end
@@ -280,6 +288,40 @@ function call_server(op::AbstractString; timeout::Real = 30.0, kw...)
     finally
         @lock ctrl.pending_lock begin; delete!(ctrl.pending, id); end
     end
+end
+
+"""
+    chat_session() -> Dict{String,Any}
+
+What the server tells this chat's MCP about its chat, asked once over the
+control channel and kept: `instructions` (as the session started with them,
+rules included), `system_prompt` (the agent has them as its system prompt
+already) and `dev_tools` (the chat is in dev mode). Asked, never read from the
+environment: the environment is inherited by every eval worker and job this
+process starts, and the instructions alone can be past what Linux lets one
+variable hold (E2BIG, 2026-12-21). Throws when the server cannot be asked.
+"""
+function chat_session()
+    ctrl = SERVER.control
+    ctrl.session === nothing || return ctrl.session
+    session = Dict{String,Any}(call_server("session"))
+    ctrl.session = session
+    return session
+end
+
+# workflow.jl's, for a process the server can be asked from.
+workflow_instructions(::RelayGrant) = String(chat_session()["instructions"])
+function mcp_instructions(::RelayGrant)
+    session = try
+        chat_session()
+    catch e
+        e isa ErrorException || rethrow()
+        reason = sprint(showerror, e)
+        log_info("the chat's instructions could not be asked from the server: $reason")
+        return string(AGENT_CORE, "\n\nThis chat's own instructions could not be asked from the ",
+                      "server ($reason). `bt_help(topic=\"chat\")` asks again.")
+    end
+    return session["system_prompt"] === true ? "" : String(session["instructions"])
 end
 
 function handle_ctrl_frame!(ws, msg::AbstractDict)

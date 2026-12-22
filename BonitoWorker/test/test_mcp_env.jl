@@ -12,10 +12,11 @@ BonitoWorker.WebSockets.receive(ws::MCPEnvFrames) = popfirst!(ws.frames)
 @testset "the MCP's relay grant survives filtered agent environments" begin
     link = BonitoWorker.WorkerLink.Link(:client)    # never connected: the grant is all this needs
     relay = BonitoWorker.start_mcp_relay(link)
+    # Whatever a server put in our entry's environment is replaced: the grant is
+    # all of it, the MCP asks the server the rest.
     own = Dict{String,Any}("name" => "btworker", "command" => "julia",
         "args" => ["--startup-file=no"], "env" => Any[
-            Dict("name" => "BONITOAGENTS_PROJECT_ID", "value" => "test-chat"),
-            Dict("name" => "BONITOAGENTS_DEV_TOOLS", "value" => "1")])
+            Dict("name" => "BONITOAGENTS_INSTRUCTIONS", "value" => "x"^200_000)])
     other = Dict("name" => "other", "command" => "other-mcp", "env" => Any[])
     http = Dict("name" => "btworker", "type" => "http", "url" => "https://other.example")
     for method in ("session/new", "session/load", "session/fork", "session/resume")
@@ -24,7 +25,7 @@ BonitoWorker.WebSockets.receive(ws::MCPEnvFrames) = popfirst!(ws.frames)
                              "mcpServers" => [deepcopy(own), other, http]))
         input = JSON.json(msg)
         mktemp() do path, io
-            BonitoWorker.relay_ws_to_proc(MCPEnvFrames([input]), (; in = io), relay, "session-owner")
+            BonitoWorker.relay_ws_to_proc(MCPEnvFrames([input]), (; in = io), relay, "test-chat", "session-owner")
             output = read(path, String)
             @test endswith(output, '\n')
             decoded = JSON.parse(output)
@@ -34,9 +35,9 @@ BonitoWorker.WebSockets.receive(ws::MCPEnvFrames) = popfirst!(ws.frames)
             # nothing that would reach the server on its own.
             env = Dict(e["name"] => e["value"] for e in servers[1]["env"])
             @test sort(collect(keys(env))) == ["BONITOAGENTS_CONTROL_TOKEN", "BONITOAGENTS_CONTROL_URL",
-                                               "BONITOAGENTS_DEV_TOOLS", "BONITOAGENTS_EVAL_TOKEN",
+                                               "BONITOAGENTS_EVAL_TOKEN",
                                                "BONITOAGENTS_PROGRESS_ADDR", "BONITOAGENTS_PROGRESS_TOKEN",
-                                               "BONITOAGENTS_PROJECT_ID", "BONITOAGENTS_VALUES_ADDR"]
+                                               "BONITOAGENTS_VALUES_ADDR"]
             @test startswith(env["BONITOAGENTS_CONTROL_URL"], "ws://127.0.0.1:")
             @test startswith(env["BONITOAGENTS_VALUES_ADDR"], "127.0.0.1:")
             # One token per role: the eval workers' token cannot open the control channel.
@@ -56,8 +57,11 @@ BonitoWorker.WebSockets.receive(ws::MCPEnvFrames) = popfirst!(ws.frames)
                 Dict("method" => "session/load", "params" => Dict("sessionId" => "s")),
                 Dict("method" => "session/new", "params" => Dict("mcpServers" => [other, http])))
         line = JSON.json(msg) * "\n"
-        @test BonitoWorker.inject_mcp_grant(line, relay, "session-owner") == line
+        @test BonitoWorker.inject_mcp_grant(line, relay, "test-chat", "session-owner") == line
     end
+    # Our MCP is granted only for the chat the agent session belongs to.
+    @test_throws ErrorException BonitoWorker.inject_mcp_grant(JSON.json(Dict("method" => "session/new",
+        "params" => Dict("mcpServers" => [own]))), relay, "", "session-owner")
     # A handshake is only honoured for the role its token was minted for.
     env = BonitoWorker.mcp_relay_env(relay, "test-chat"; owner = "roles")
     control, evaltoken = env["BONITOAGENTS_CONTROL_TOKEN"], env["BONITOAGENTS_EVAL_TOKEN"]
@@ -92,19 +96,19 @@ BonitoWorker.WebSockets.receive(ws::MCPEnvFrames) = popfirst!(ws.frames)
 end
 
 @testset "no agent-side child inherits the worker's credentials" begin
-    # An env-driven worker (worker_standalone.jl) holds both in its own ENV.
+    # A worker whose user put them in its ENV holds them there.
     withenv("BONITOAGENTS_WORKER_CREDENTIAL" => "not-for-agents",
             "BONITOAGENTS_SERVER_URL" => "http://server.example:8038",
             "BONITOAGENTS_PUBLIC_URL" => "https://agents.example",
             "BT_INHERITED_PROBE" => "kept") do
         env = BonitoWorker.provider_env(BonitoWorker.AgentProviders.find_provider("ClaudeCode"), "w-test",
-                                        Dict("BONITOAGENTS_PROJECT_ID" => "chat-1"))
+                                        Dict("BT_EXTRA_PROBE" => "chat-1"))
         for k in ("BONITOAGENTS_WORKER_CREDENTIAL", "BONITOAGENTS_SERVER_URL", "BONITOAGENTS_PUBLIC_URL")
             @test !haskey(env, k)
         end
         @test !any(v -> occursin("not-for-agents", v), values(env))
         @test env["BT_INHERITED_PROBE"] == "kept"
-        @test env["BONITOAGENTS_PROJECT_ID"] == "chat-1"
+        @test env["BT_EXTRA_PROBE"] == "chat-1"
         @test env[BonitoWorker.AGENT_OWNER_ENV] == "w-test"    # the id the worker runs as, never read from disk
     end
 end

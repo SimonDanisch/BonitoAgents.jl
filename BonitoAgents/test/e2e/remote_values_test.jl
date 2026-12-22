@@ -108,7 +108,7 @@
 
             # ── 3. B → A, a function A → B, an error B → A ───────────────────
             ask(server, "make something there", real_eval(
-                "rv_made = Dict(\"host\" => get(ENV, \"BONITOAGENTS_EVAL_HOST_WORKER\", \"none\")); nothing";
+                "rv_made = Dict(\"host\" => get(ENV, \"BONITOAGENTS_OWNER_WORKER\", \"none\")); nothing";
                 worker = "worker-b", id = "rv-make"))
             @test TK.wait_for(server, "made on B", card_shows("rv-make", ""); timeout = 120) == true
             # Returned, so it renders LIVE through this chat's own bridge, while

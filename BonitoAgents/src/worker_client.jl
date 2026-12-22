@@ -1933,19 +1933,17 @@ function delete_session_on_worker(state::ServerState, worker_id::AbstractString;
 end
 
 """
-    open_eval_host_on_worker(state, worker_id; project_id, env) -> (pid, existed)
+    open_eval_host_on_worker(state, worker_id; project_id) -> (pid, existed)
 
 Ask the worker to spawn (or confirm) the BonitoMCP eval host serving
-`project_id`'s chat from that machine, with `env` (the project id) in the
-process environment. The host connects through that worker's relay on its own;
-`ensure_eval_host!` (remote_eval.jl) waits for that.
+`project_id`'s chat from that machine. The host connects through that worker's
+relay on its own, under a grant for `project_id`; `ensure_eval_host!`
+(remote_eval.jl) waits for that.
 """
 function open_eval_host_on_worker(state::ServerState, worker_id::AbstractString;
-                                  project_id::AbstractString, env::AbstractDict,
-                                  timeout::Real = 60.0)
-    resp = worker_rpc(state, worker_id, "open_eval_host", Dict{String,Any}(
-        "project_id" => String(project_id),
-        "env" => Dict{String,String}(String(k) => String(v) for (k, v) in env)); timeout)
+                                  project_id::AbstractString, timeout::Real = 60.0)
+    resp = worker_rpc(state, worker_id, "open_eval_host",
+                      Dict{String,Any}("project_id" => String(project_id)); timeout)
     return (pid = Int(get(resp, "pid", 0)), existed = get(resp, "existed", false) === true)
 end
 

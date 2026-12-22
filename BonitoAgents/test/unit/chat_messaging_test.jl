@@ -94,10 +94,9 @@
         legacy = B.ServerState(; state_dir = state.state_dir, working_dir = state.working_dir)
         B.load_projects!(legacy)
         @test all(p -> !p.chat_messaging, values(legacy.projects[]))
-        withenv("BONITOAGENTS_DEV_TOOLS" => nothing) do
-            @test any(t -> t.name == "bt_chat", BonitoMCP.available_tools())
-            @test !any(t -> t.name == "bt_dev_control", BonitoMCP.available_tools())
-        end
+        @test BonitoMCP.SERVER.control.session === nothing   # never told dev mode
+        @test any(t -> t.name == "bt_chat", BonitoMCP.available_tools())
+        @test !any(t -> t.name == "bt_dev_control", BonitoMCP.available_tools())
     finally
         foreach(close, models)
     end

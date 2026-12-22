@@ -10,6 +10,7 @@ module BonitoWorker
 using HTTP, HTTP.WebSockets, JSON, RemoteSync
 using MsgPack
 import Random
+using Base64: base64encode
 import Sockets
 import WorkerLink
 import FileWatching
@@ -991,7 +992,7 @@ function rotate_spawn_log!(logfile::AbstractString)
     return nothing
 end
 
-function spawn_worker(; force_restart::Bool = false)
+function spawn_worker(; force_restart::Bool = false, parent::Union{Integer,Nothing} = nothing)
     logfile = worker_log_path()
     other = running_worker_pid()
     if other !== nothing
@@ -1016,13 +1017,13 @@ function spawn_worker(; force_restart::Bool = false)
     # points at without losing every line written afterwards.
     rotate_spawn_log!(logfile)
     project = something(Base.active_project(), "@bonito-agents")
-    cmd = `julia $(worker_julia_args(project)) -e $("using BonitoWorker; BonitoWorker.start()")`
-    # Tell the child that fd 1/2 ARE the log, so it does not redirect a second
-    # time (that would split the log and rotate the file out from under our
-    # descriptor). Every other way a worker starts — the installer's systemd
-    # unit above all — has no such parent, and must redirect itself.
-    proc = run(pipeline(detach(addenv(cmd, LOG_INHERITED_ENV => "1"));
-                        stdout = logfile, stderr = logfile, append = true);
+    # Told that fd 1/2 ARE the log, so it does not redirect a second time (that
+    # would split the log and rotate the file out from under our descriptor).
+    # Every other way a worker starts — the installer's systemd unit above all —
+    # has no such parent, and must redirect itself.
+    start = "using BonitoWorker; BonitoWorker.start(; log_inherited = true, parent = $(repr(parent)))"
+    cmd = `julia $(worker_julia_args(project)) -e $start`
+    proc = run(pipeline(detach(cmd); stdout = logfile, stderr = logfile, append = true);
                wait = false)
     return proc, logfile
 end
@@ -1044,33 +1045,22 @@ function replace_reason(; force_restart::Bool,
     return "it runs on $(recorded_julia); this install uses $(current_julia)"
 end
 
-"""
-    BonitoWorker.start(; force=false)
-
-Read the install config written by `install!` and connect to the server.
-Blocks forever (reconnecting on drop). This is the worker process entry point.
-
-Refuses to start if another live worker already holds the pidfile (a duplicate
-would fight it over the server's control-WS registration). Pass `force=true`
-to start anyway (e.g. you intend to replace a wedged instance you'll kill).
-"""
-# Bind our lifetime to the spawning parent's (Linux only). `dev_server` sets
-# `BONITOAGENTS_DIE_WITH_PARENT` to its own PID; we then ask the kernel to SIGKILL
-# us the moment that parent dies — via `PR_SET_PDEATHSIG`, which fires even on an
+# Bind our lifetime to the spawning parent's (Linux only). `dev_server` passes its
+# own PID (`spawn_worker(; parent)`); we then ask the kernel to SIGKILL us the
+# moment that parent dies — via `PR_SET_PDEATHSIG`, which fires even on an
 # OOM-kill / `kill -9` that skips the parent's atexit cleanup. Without this a
 # detached worker (we `setsid` to look like a real install) outlives an abnormally
 # -killed test runner and orphans its whole agent subtree → the process explosion.
-# Production leaves the var UNSET: the worker is a service meant to outlive its
-# launcher, so it stays detached.
-function _bind_lifetime_to_parent!()
+# Production passes none: the worker is a service meant to outlive its launcher,
+# so it stays detached.
+bind_lifetime_to_parent!(::Nothing) = nothing
+function bind_lifetime_to_parent!(parent::Integer)
     Sys.islinux() || return nothing
-    want = tryparse(Int, get(ENV, "BONITOAGENTS_DIE_WITH_PARENT", ""))
-    want === nothing && return nothing
     # PR_SET_PDEATHSIG (1) = SIGKILL (9).
     ccall(:prctl, Cint, (Cint, Culong, Culong, Culong, Culong), 1, 9, 0, 0, 0)
     # Race: pdeathsig only fires on a FUTURE parent death. If the parent already
     # died (we've been reparented) before we set it, exit now instead of lingering.
-    ccall(:getppid, Cint, ()) == want ||
+    ccall(:getppid, Cint, ()) == parent ||
         (@warn "BonitoWorker: spawning parent already gone; exiting"; exit(0))
     return nothing
 end
@@ -1096,7 +1086,20 @@ const EXIT_CONFIG = 78
 read_config(path::AbstractString = config_path()) =
     isfile(path) ? Dict{String,Any}(JSON.parsefile(path)) : throw(ConfigMissing(String(path)))
 
-function start(; force::Bool = false)
+"""
+    BonitoWorker.start(; force = false, log_inherited = false, parent = nothing)
+
+Read the install config written by `install!` and connect to the server.
+Blocks forever (reconnecting on drop). This is the worker process entry point.
+
+Refuses to start if another live worker already holds the pidfile (a duplicate
+would fight it over the server's control-WS registration). Pass `force=true`
+to start anyway (e.g. you intend to replace a wedged instance you'll kill).
+`log_inherited`: fd 1/2 are already the worker log (`spawn_worker`). `parent`:
+die with that process (`bind_lifetime_to_parent!`).
+"""
+function start(; force::Bool = false, log_inherited::Bool = false,
+               parent::Union{Integer,Nothing} = nothing)
     # Whoever started us reads this (journald for the service); the log below
     # is a redirect of fd 1/2, so after it only the file hears us.
     console = stderr
@@ -1105,7 +1108,7 @@ function start(; force::Bool = false)
     # failed dial or a bad config shows up — go to wherever the service manager
     # happened to point them, i.e. nowhere we can read from another machine.
     # Redirect unless our PARENT already pointed fd 1/2 at this file —
-    # `spawn_worker` does, and says so through `LOG_INHERITED_ENV`; redirecting
+    # `spawn_worker` does, and says so with `log_inherited`; redirecting
     # again would split the log in two and rotate the file out from under the
     # parent's descriptor.
     #
@@ -1116,8 +1119,7 @@ function start(; force::Bool = false)
     # every machine that runs as a service, `bt_dev_logs(source=<worker>)` read
     # an empty or months-old file while the real output sat in a journal no
     # other machine can reach.
-    start_file_log!(worker_log_path();
-                    redirect = get(ENV, LOG_INHERITED_ENV, "") != "1")
+    start_file_log!(worker_log_path(); redirect = !log_inherited)
     config = try
         read_config()
     catch e
@@ -1154,7 +1156,7 @@ function start(; force::Bool = false)
         name          = String(get(config, "name", default_worker_name(worker_id))),
         projects_root = String(get(config, "projects_root", pwd())),
         update_config = Dict{String,Any}(config),
-        instance, crashed_instance = crashed,
+        instance, crashed_instance = crashed, parent,
     )
 end
 
@@ -1181,13 +1183,14 @@ function connect_and_serve(; server_url::String,
                             # a pidfile never reports one).
                             instance::String      = new_instance_id(),
                             crashed_instance::String = "",
+                            # Die with this process (`bind_lifetime_to_parent!`).
+                            parent::Union{Integer,Nothing} = nothing,
                             retry_delay::Real     = 5.0)
     # Here rather than in `start()`: this is the one function EVERY worker goes
-    # through, and `worker_standalone.jl` (the monorepo dev loop and the
-    # real-agent test) calls it directly — so binding in `start()` only meant the
-    # standalone worker was the one that could outlive its spawner, which is
-    # exactly the one a test spawns and then has to kill by hand.
-    _bind_lifetime_to_parent!()
+    # through, and the real-agent test calls it directly — so binding in
+    # `start()` only meant that worker was the one that could outlive its
+    # spawner, which is exactly the one a test spawns and then has to kill by hand.
+    bind_lifetime_to_parent!(parent)
     # Stamped once, for the debug chat's uptime readout (`worker_state`). Not a
     # `const` computed at load: that bakes the precompiling machine's clock.
     WORKER_STARTED[] == 0.0 && (WORKER_STARTED[] = time())
@@ -1473,17 +1476,18 @@ end
 # `AGENT_OWNER_ENV` so a stray from a previous incarnation of this worker is
 # found and killed at the next start.
 
-# The MCP's argv with its `-e` entry point swapped for the eval host's.
-function eval_host_arguments(mcp_arguments::Vector{String})
+# The MCP's argv with its `-e` entry point swapped for the eval host's, which
+# is told the worker it runs on.
+function eval_host_arguments(mcp_arguments::Vector{String}, worker_id::AbstractString)
     i = findlast(==("-e"), mcp_arguments)
     (i === nothing || i == length(mcp_arguments)) &&
         error("the MCP launch arguments carry no `-e` entry point to derive the eval host from: $(mcp_arguments)")
     args = copy(mcp_arguments)
-    args[i + 1] = "using BonitoMCP; BonitoMCP.run_eval_host()"
+    args[i + 1] = "using BonitoMCP; BonitoMCP.run_eval_host($(repr(String(worker_id))))"
     return args
 end
 
-function open_eval_host!(w::Worker, project_id::AbstractString, env::AbstractDict)
+function open_eval_host!(w::Worker, project_id::AbstractString)
     c = w.config
     isempty(project_id) && error("open_eval_host: project_id is empty")
     isempty(c.mcp_command) && error("open_eval_host: this worker has no MCP launch command")
@@ -1497,11 +1501,9 @@ function open_eval_host!(w::Worker, project_id::AbstractString, env::AbstractDic
         revoke_mcp_grants!(relay, owner)
         persist_identity!(c)
         host_env = merge(inherited_env(),
-                         Dict{String,String}(String(k) => String(v) for (k, v) in env),
-                         Dict{String,String}("BONITOAGENTS_EVAL_HOST_WORKER" => c.worker_id),
                          owner_env(c.worker_id),
                          mcp_relay_env(relay, project_id; host = true, owner))
-        args = eval_host_arguments(c.mcp_arguments)
+        args = eval_host_arguments(c.mcp_arguments, c.worker_id)
         # `detach`: the host leads its own process group, as an agent does (see
         # run_agent_session). Its eval workers lead their own; the chat's process
         # record reaches them (processes.jl).
@@ -1529,9 +1531,7 @@ function handle_open_eval_host(w::Worker, ws, cmd::AbstractDict)
     reply = Dict{String,Any}("type" => "open_eval_host_response",
                              "request_id" => String(get(cmd, "request_id", "")))
     reply_with(ws, reply) do
-        env = get(cmd, "env", Dict{String,Any}())
-        r = open_eval_host!(w, String(get(cmd, "project_id", "")),
-                            env isa AbstractDict ? env : Dict{String,Any}())
+        r = open_eval_host!(w, String(get(cmd, "project_id", "")))
         Dict{String,Any}("ok" => true, "pid" => r.pid, "existed" => r.existed)
     end
 end
@@ -1564,10 +1564,11 @@ owner_env(worker_id::AbstractString, dir::AbstractString = config_dir()) =
 
 # The environment an agent-side child (agent, session scan, eval host, git in a
 # project) inherits:
-# the worker's own, minus its credentials. A worker started env-driven
-# (`worker_standalone.jl`, or as a child of a server whose env holds them) has the
-# secret and the server's URL in ENV; nothing it spawns may. An MCP process
-# reaches the server through the worker's relay with a per-chat grant instead.
+# the worker's own, minus its credentials. A worker whose user put the secret
+# and the server's URL in ENV (the app's `worker` mode reads the credential from
+# there), or a child of a server whose env holds them, has them; nothing it
+# spawns may. An MCP process reaches the server through the worker's relay with
+# a per-chat grant instead.
 function inherited_env(; credentials = ("BONITOAGENTS_WORKER_CREDENTIAL", "BONITOAGENTS_SERVER_URL",
                                         "BONITOAGENTS_PUBLIC_URL"))
     return Dict{String,String}(k => v for (k, v) in ENV if k ∉ credentials)
@@ -2719,11 +2720,14 @@ end
 
 
 # Hand our MCP server (the injected `btworker` entry) a grant to this worker's
-# relay, for the chat the server named in it. It goes into the launch
-# configuration explicitly: Codex, for one, does not pass arbitrary parent
-# environment on to MCP servers. Other MCP servers and all other ACP traffic
-# pass unchanged; applied to new and resumed sessions alike.
-function inject_mcp_grant(line::String, relay::MCPRelay, owner::AbstractString)
+# relay, for `project_id`, the chat of the agent session the line is for. It
+# goes into the launch configuration explicitly: Codex, for one, does not pass
+# arbitrary parent environment on to MCP servers. The grant is the one thing in
+# that environment: the MCP asks the server everything else over it. Other MCP
+# servers and all other ACP traffic pass unchanged; applied to new and resumed
+# sessions alike.
+function inject_mcp_grant(line::String, relay::MCPRelay, project_id::AbstractString,
+                          owner::AbstractString)
     msg = JSON.parse(line)
     msg isa AbstractDict || return line
     get(msg, "method", nothing) in ("session/new", "session/load", "session/fork", "session/resume") || return line
@@ -2736,11 +2740,8 @@ function inject_mcp_grant(line::String, relay::MCPRelay, owner::AbstractString)
         mcp isa AbstractDict || continue
         get(mcp, "name", nothing) == "btworker" || continue
         get(mcp, "type", "stdio") == "stdio" || continue
-        env = get!(mcp, "env", Any[])
-        values = Dict(String(e["name"]) => String(e["value"]) for e in env)
-        project_id = get(values, "BONITOAGENTS_PROJECT_ID", "")
-        isempty(project_id) && error("injected MCP is missing its chat identity")
-        merge!(values, mcp_relay_env(relay, project_id; owner))
+        isempty(project_id) && error("an agent session without its chat's id cannot grant its MCP server")
+        values = mcp_relay_env(relay, project_id; owner)
         mcp["env"] = [Dict{String,Any}("name" => k, "value" => v) for (k, v) in sort!(collect(values); by = first)]
         changed = true
     end
@@ -2751,12 +2752,12 @@ end
 # MCP server its relay access on the way (`inject_mcp_grant`). A `session/load`
 # that asks for a replay tail is noted before the agent sees it, so none of its
 # replay can slip past `cut` (replay_tail.jl).
-function relay_ws_to_proc(ws, proc, relay::MCPRelay, owner::AbstractString;
-                          cut::ReplayCut = ReplayCut())
+function relay_ws_to_proc(ws, proc, relay::MCPRelay, project_id::AbstractString,
+                          owner::AbstractString; cut::ReplayCut = ReplayCut())
     try
         while !WebSockets.isclosed(ws)
             frame = WebSockets.receive(ws)
-            line  = inject_mcp_grant(String(frame), relay, owner)
+            line  = inject_mcp_grant(String(frame), relay, project_id, owner)
             note_replay_load!(cut, line)
             endswith(line, '\n') || (line *= "\n")
             write(proc.in, line)
@@ -3796,12 +3797,6 @@ const LOG_TAIL_BYTES = 4 * 1024 * 1024    # the most we ever read back
 const LOG_MAX_LINES  = 2000               # …and the most we ever return
 const LOG_ROTATE_CHECK_S = 30.0
 
-# Process-global because the thing it describes — fd 1 and fd 2 — is.
-# Set by `spawn_worker` on the child it launches: "fd 1 and 2 are already this
-# process's log file, do not redirect again". Absent for every other launch
-# (systemd unit, a bare `BonitoWorker.start()`, the app's `worker` mode), which
-# is exactly when the process has to redirect itself.
-const LOG_INHERITED_ENV = "BONITOAGENTS_LOG_INHERITED"
 const LOG_FILE   = Ref("")
 const LOG_HANDLE = Ref{Union{IOStream,Nothing}}(nothing)
 

@@ -58,7 +58,7 @@
             @test timedwait(() -> !BT.worker_connected(state, wid), 30) === :ok
         end
         function start_worker!()
-            proc, _ = BW.spawn_worker()
+            proc, _ = BW.spawn_worker(; parent = getpid())
             @test proc !== nothing
             z.h.worker_proc = proc
             @test timedwait(() -> BT.worker_connected(state, wid), 180) === :ok

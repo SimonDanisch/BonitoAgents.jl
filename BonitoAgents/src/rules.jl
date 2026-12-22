@@ -1,7 +1,6 @@
 # ── Rules: what every agent is told, beyond its own chat ────────────────────
 # Markdown kept in the server's database (`rule_docs`), one text per scope:
 #
-#   server   every chat on this server; admins edit it (it was `AGENTS.md`)
 #   user     every chat of one user ("never push without asking")
 #   folder   every chat in a project folder of that name, on any worker
 #
@@ -17,8 +16,8 @@
 """
     rule_doc(db, scope, target = "") -> String
 
-The rules of one scope: `"server"`, `"user"` (`target` = the user's name) or
-`"folder"` (`target` = the folder's name). "" when there are none.
+The rules of one scope: `"user"` (`target` = the user's name) or `"folder"`
+(`target` = the folder's name). "" when there are none.
 """
 function rule_doc(db::ServerDB, scope::AbstractString, target::AbstractString = "")
     texts = @lock db.lock query(r -> String(r.text), db.db,
@@ -38,7 +37,7 @@ Replace the rules of one scope. `by` is who changed them (a user's name).
 """
 function store_rule_doc!(db::ServerDB, scope::AbstractString, target::AbstractString,
                          text::AbstractString; by::AbstractString)
-    scope in ("server", "user", "folder") || throw(ArgumentError("unknown rule scope '$scope'"))
+    scope in ("user", "folder") || throw(ArgumentError("unknown rule scope '$scope'"))
     @lock db.lock exec!(db.db,
         """INSERT INTO rule_docs (scope, target, text, updated, updated_by) VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (scope, target) DO UPDATE SET
@@ -47,15 +46,39 @@ function store_rule_doc!(db::ServerDB, scope::AbstractString, target::AbstractSt
     return nothing
 end
 
-# The server's rules from before the database: `<state_dir>/AGENTS.md`, taken
-# once; the file stays for the version before.
-function import_agents_md!(db::ServerDB, state_dir::AbstractString)
-    f = joinpath(state_dir, "AGENTS.md")
-    (isfile(f) && isempty(rule_doc(db, "server"))) || return nothing
-    text = strip(read(f, String))
-    isempty(text) && return nothing
-    store_rule_doc!(db, "server", "", text; by = "AGENTS.md")
-    @info "imported AGENTS.md as the server's rules" bytes = length(text)
+"""
+    move_server_rules!(state)
+
+Rules for every chat on the server were a scope of their own until 2026-12-21
+(`scope = "server"`, and `<state_dir>/AGENTS.md` before the database). For one
+person they were a second "all my chats", so each person has just their own
+now: the server's text goes, once, in front of the rules of everyone the server
+knows (its accounts, its admin, the owners of its chats and whoever has rules
+already). The row is deleted and the file renamed to `AGENTS.md.moved`, so
+neither is taken again.
+"""
+function move_server_rules!(s::ServerState)
+    db = s.db
+    file = joinpath(s.state_dir, "AGENTS.md")
+    stored = @lock db.lock query(r -> String(r.text), db.db,
+        "SELECT text FROM rule_docs WHERE scope = 'server'")
+    text = !isempty(stored) ? only(stored) :
+           isfile(file) ? String(strip(read(file, String))) : ""
+    if !isempty(text)
+        users = Set{String}(keys(s.accounts[]))
+        push!(users, default_owner(s.auth))
+        foreach(p -> push!(users, chat_owner(s, p)), values(s.projects[]))
+        union!(users, @lock db.lock query(r -> String(r.target), db.db,
+            "SELECT target FROM rule_docs WHERE scope = 'user'"))
+        for user in users
+            own = rule_doc(db, "user", user)
+            store_rule_doc!(db, "user", user, isempty(own) ? text : text * "\n\n" * own;
+                            by = "the server's rules")
+        end
+        @info "moved the server's rules into every user's" users = sort!(collect(users)) bytes = length(text)
+    end
+    isempty(stored) || @lock db.lock exec!(db.db, "DELETE FROM rule_docs WHERE scope = 'server'")
+    isfile(file) && mv(file, file * ".moved"; force = true)
     return nothing
 end
 
@@ -158,8 +181,8 @@ rules_section(heading::AbstractString, f::RuleFile, path::AbstractString) =
 """
     rules_sections(state, p; files = WorkerRules()) -> Vector{String}
 
-The rules chat `p`'s agent gets besides the built-in and the server's, each
-under a heading: its user's, its folder's, the project's own rule file when its
+The rules chat `p`'s agent gets besides the built-in ones, each under a
+heading: its user's, its folder's, the project's own rule file when its
 agent does not read that itself (`reads_project_rule_file`), and its packages'.
 """
 function rules_sections(state::ServerState, p::ProjectInfo; files::WorkerRules = WorkerRules())
@@ -180,12 +203,6 @@ end
 
 # ── The agent's instructions ─────────────────────────────────────────────────
 
-"The built-in rules and the server's: what every agent gets."
-function agents_prompt_appendix(s::ServerState)
-    server = rule_doc(s.db, "server")
-    return isempty(server) ? BUILTIN_AGENT_RULES : BUILTIN_AGENT_RULES * "\n\n" * server
-end
-
 # Where the chat works. Claude Code's own prompt said it, and ours replaces it.
 function where_section(s::ServerState, p::ProjectInfo)
     w = get(s.workers[], p.worker_id, nothing)
@@ -197,20 +214,19 @@ end
     agents_prompt_appendix(state, project_id; files = WorkerRules()) -> String
 
 The instructions ONE chat's agent gets, as its system prompt (Claude) or its MCP
-briefing (every other agent): the built-in rules and the server's, where the
-chat works, then its rules (`rules_sections`, with the rule `files` read from
-the worker at session start), the chats it may search, an app's briefing for an
-app's chat, and for a `dev_mode` chat what the `bt_dev_*` tools are for.
+briefing (every other agent): the built-in rules, where the chat works, then
+its rules (`rules_sections`, with the rule `files` read from the worker at
+session start), the chats it may search, an app's briefing for an app's chat,
+and for a `dev_mode` chat what the `bt_dev_*` tools are for.
 Delivered as system prompt rather than as an opening message, so a chat costs
 nothing until the user actually asks something.
 """
 function agents_prompt_appendix(s::ServerState, project_id::AbstractString;
                                 files::WorkerRules = WorkerRules())
-    base = agents_prompt_appendix(s)
-    isempty(project_id) && return base
+    isempty(project_id) && return BUILTIN_AGENT_RULES
     p = get(s.projects[], String(project_id), nothing)
-    p === nothing && return base
-    parts = String[base, where_section(s, p)]
+    p === nothing && return BUILTIN_AGENT_RULES
+    parts = String[BUILTIN_AGENT_RULES, where_section(s, p)]
     append!(parts, rules_sections(s, p; files))
     # An app's chat: what the app tells its agent (apps.jl).
     push!(parts, app_prompt_appendix(s, p))
@@ -280,23 +296,17 @@ end
 """
     rules_settings_section(session, state) -> DOM
 
-The Settings page's rules: the server's, for every chat (admins edit them;
-everyone else reads them), and the person's own, for all their chats.
+The Settings page's rules: the person's own, for all their chats.
 """
 function rules_settings_section(session::Bonito.Session, state::ServerState)
-    admin = is_admin(state)
     return DOM.div(
         DOM.div(DOM.h2("Agent instructions"); class = "bt-section"),
         DOM.div(
-            rules_editor(session, state, "server", "";
-                title = "Every chat on this server",
-                hint = "What every agent is told, after the built-in workflow guidance." *
-                       (admin ? "" : " Admins edit these."),
-                editable = admin),
             rules_editor(session, state, "user", acting_owner(state);
-                title = "All your chats",
-                hint = "Your own rules, for every chat you start, on every worker. " *
-                       "A project folder's rules are in that chat's ⋯ menu → Rules.");
+                title = "All my chats",
+                hint = "What the agent of every chat you start is told, on every worker, " *
+                       "after the built-in workflow guidance. A project folder's rules are " *
+                       "in that chat's ⋯ menu → Rules.");
             class = "bt-card bt-rules-settings"))
 end
 
@@ -333,7 +343,7 @@ function rules_prompt(session::Bonito.Session, state::ServerState)
                 hint = "On any worker. A package's own rules belong in its repository: " *
                        "the AGENTS.md or CLAUDE.md of each package in dev/ is read when a session starts."),
             rules_editor(session, state, "user", owner;
-                title = own ? "All your chats" : "All of $(owner)'s chats",
+                title = own ? "All my chats" : "All of $(owner)'s chats",
                 hint = own ? "Your own rules, for every chat you start." :
                              "$(owner)'s own rules, for every chat they start.",
                 editable = own || is_admin(state)),
@@ -408,7 +418,6 @@ function dev_op(state::ServerState, ::Val{:rules}, args::AbstractDict, caller::S
     action = String(get(args, "action", "list"))
     if action == "list"
         return Dict{String,Any}(
-            "server" => rule_doc(state.db, "server"),
             "user" => rule_doc(state.db, "user", chat_owner(state, p)),
             "folder" => Dict{String,Any}("name" => p.name, "rules" => rule_doc(state.db, "folder", p.name)),
             "packages" => ["dev/$(f.package)/$(f.file)" for f in worker_rules(state, p).packages])

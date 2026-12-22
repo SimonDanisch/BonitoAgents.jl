@@ -106,8 +106,8 @@ sudo_gate(::LocalSudo, argv) = Cmd(["/bin/sh", "-c",
 # The nonce line stays in the input: ssh carries it to the remote shell.
 sudo_gate(::SshSudo, argv) = gated(argv)
 
-gate_lines(::Launch) = "go\n"
-gate_lines(l::SudoLaunch) = "go\n" * l.nonce * "\n"
+gate_lines(::Launch, argv) = "go\n"
+gate_lines(l::SudoLaunch, argv) = "go\n" * l.nonce * "\n"
 
 # ── The job's input ──────────────────────────────────────────────────────────
 # A plain job's is the gate pipe, closed once the gate passed, so the command reads

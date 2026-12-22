@@ -181,7 +181,6 @@ function start_process!(s::ProcessSupervisor, project::AbstractString, argv::Abs
             command = launch_argv(launch, String.(argv))
             cmd = addenv(detach(Cmd(process_launch_command(launch, command); dir=String(cwd))),
                 (String(k)=>String(v) for (k,v) in env)..., launch_env(launch)...)
-            Sys.iswindows() && (cmd = addenv(cmd,"BONITOAGENTS_JOB_ARGV"=>JSON.json(command)))
             j.proc = run(pipeline(cmd; stdin=child_end(input), stdout=pipe, stderr=pipe); wait=false)
             close(pipe.in)
             close_child_end!(input)
@@ -196,7 +195,7 @@ function start_process!(s::ProcessSupervisor, project::AbstractString, argv::Abs
             # the worker dies earlier, EOF makes the launcher exit without
             # starting user work. This also prevents fast exits racing getpid.
             save_process_jobs!(s)
-            write(input, gate_lines(launch)); flush(input)
+            write(input, gate_lines(launch, command)); flush(input)
             keep_input!(launch, input, s, j)
         catch e
             if j.proc !== nothing && process_running(j.proc)
@@ -218,10 +217,15 @@ function start_process!(s::ProcessSupervisor, project::AbstractString, argv::Abs
     return publish_process!(s, job)
 end
 
+# On Windows the command comes after the gate, as one line of base64 JSON: ASCII,
+# so the console's code page cannot change it, and as long as the command is.
+gate_lines(::PlainLaunch, argv) =
+    Sys.iswindows() ? "go\n" * base64encode(JSON.json(argv)) * "\n" : "go\n"
+
 function process_launch_command(::PlainLaunch, argv)
     if Sys.iswindows()
         script = "if ([Console]::In.ReadLine() -ne 'go') { exit 125 }; " *
-            "\$v = @(ConvertFrom-Json \$env:BONITOAGENTS_JOB_ARGV); Remove-Item Env:BONITOAGENTS_JOB_ARGV; " *
+            "\$v = @(ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine())))); " *
             "\$program = \$v[0]; \$a = @(); if (\$v.Count -gt 1) { \$a = \$v[1..(\$v.Count-1)] }; " *
             "& \$program @a; \$ok = \$?; if (\$null -ne \$LASTEXITCODE) { exit \$LASTEXITCODE }; if (-not \$ok) { exit 1 }"
         return Cmd(["powershell","-NoProfile","-NonInteractive","-Command",script])

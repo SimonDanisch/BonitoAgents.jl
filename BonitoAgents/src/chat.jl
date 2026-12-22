@@ -8522,9 +8522,9 @@ function chat_header(session::Bonito.Session, model::ChatModel)
         function (want)
             safe_set!(header_status, want ? "Enabling dev mode…" : "Disabling dev mode…")
             set_dev_mode!(state, project_id, want)
-            # The restart IS the switch as far as the agent is concerned: the
-            # tools ride the MCP process's environment, which is rebuilt on
-            # bring-up (`refresh_injected_env`).
+            # The restart IS the switch as far as the agent is concerned: its
+            # new MCP process asks for the tools at its handshake
+            # (`chat_session`).
             user_ended!(model)
             restart_chat_session!(model)
             safe_set!(header_status, "")

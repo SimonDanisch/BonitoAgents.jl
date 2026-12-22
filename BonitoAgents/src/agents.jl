@@ -77,6 +77,13 @@ mutable struct WorkerAgent <: AgentProvider
     # From the agent's own `initialize` handshake: can it session/load? Gates
     # whether we persist its session id.
     loads_sessions     :: Bool
+    # The instructions `start!` composed for the session (`agents_prompt_appendix`).
+    # The chat's MCP process asks for them over its control channel (dev op
+    # `instructions`): its MCP briefing, and `bt_help(topic="chat")`. They never
+    # go into its environment: with the rule files of a project's `dev/` packages
+    # they passed Linux's 128 KiB limit for one variable, and the MCP server
+    # failed to start (E2BIG, 2026-12-21).
+    instructions       :: String
 end
 
 # Default provider is ClaudeCode, overridable via `BT_DEFAULT_PROVIDER` — set by
@@ -109,7 +116,8 @@ WorkerAgent(state::ServerState, worker_id::AbstractString, worker_path::Abstract
     WorkerAgent(state, String(worker_id), String(worker_path), String(project_id),
                 collect(ACP.MCPServer, mcp), resume_session_id, provider, handler,
                 Ref{Any}(nothing), nothing, ACP.Message[], ReentrantLock(), false,
-                false)   # loads_sessions: set by the handshake in start!
+                false,   # loads_sessions: set by the handshake in start!
+                "")      # instructions: composed by start!
 
 # The agent the worker sees as its cwd is the worker-side path.
 agent_cwd(a::WorkerAgent) = a.worker_path
@@ -156,24 +164,20 @@ function start!(a::WorkerAgent; on_frame::Union{Function,Nothing} = nothing, rep
     reachable(a.state, a.worker_id) ||
         error("Worker '$(a.worker_id)' is not connected")
 
-    # Re-derived on every bring-up, NOT taken from what `a.mcp` was built with.
-    # `mcp_env` reads the project's live `dev_mode`, and the appendix
-    # three lines down already reads live state — caching one while deriving the
-    # other is what made the "Dev mode" toggle half-work: it composed the
-    # briefing into the system prompt (live) while the `bt_dev_*` tools never
-    # appeared, because a restart re-`start!`s the SAME agent object and so
-    # respawned the MCP with the environment the chat had at its FIRST bring-up.
-    # No number of restarts could fix that; only closing and reopening the chat.
-    #
     # The instructions are composed ONCE per bring-up: they ask the worker for
     # the rule files (rules.jl). Claude gets them as its system prompt, every
     # other agent in the MCP briefing; never both (`instructions_as_system_prompt`).
+    # Kept here before the agent is spawned: its MCP process asks for them, with
+    # the chat's live `dev_mode`, during its handshake (`chat_session`). A
+    # restart re-`start!`s the SAME agent object, so nothing about the MCP may
+    # be baked into `a.mcp`: a "Dev mode" switch once never reached the tools,
+    # which came from the environment of the chat's FIRST bring-up.
     p = get(a.state.projects[], project_id, nothing)
     files = p === nothing ? WorkerRules() : worker_rules(a.state, p)
     p === nothing || import_home_rules!(a.state, p, files)
     instructions = agents_prompt_appendix(a.state, project_id; files)
-    mcp_list = mcp_list_payload(refresh_injected_env(a.mcp, a.state, project_id, instructions;
-                                                     system_prompt = instructions_as_system_prompt(a.provider)))
+    a.instructions = instructions
+    mcp_list = mcp_list_payload(a.mcp)
 
     pname = provider_name(a)
     # Claude's: the instructions as its system prompt, and its session options

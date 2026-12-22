@@ -623,6 +623,10 @@ function handle_mcp_ctrl_frame!(state, ws, d, project_id, host_worker)
         route_eval_chunk!(state, project_id,
             (isempty(host_worker) ? "" : host_worker * "\0") * String(get(d, "route", "")), String(get(d, "chunk", "")))
     elseif get(d, "type", "") == "dev_request" && isempty(host_worker)
+        # A job belongs to the session the channel came from, never to one the
+        # request names (`MCPChannel.epoch`).
+        args = get(d, "args", nothing)
+        get(d, "op", "") == "managed_process" && args isa AbstractDict && (args["epoch"] = ws.epoch)
         # The other direction: the chat's MCP asking the server
         # something — a debug chat's `bt_dev_*` tool (dev_api.jl), or
         # any chat's `bt_julia_eval(worker = …)` (remote_eval.jl).
@@ -794,62 +798,36 @@ function interrupt_over_channel!(state::ServerState, ws, env_path, timeout::Real
 end
 
 # The name of the ONE MCP server we inject into every chat (see
-# `bring_up_project_session!`). Named in a const because two places need to agree
-# on it: the one that builds the server, and `refresh_injected_env` — which must
-# re-point OURS and leave any other entry alone.
+# `bring_up_project_session!`).
 const INJECTED_MCP_NAME = "btworker"
 
-# The environment the server gives our MCP server: which chat it serves, and
-# whether it offers the dev tools. How it reaches the server is the worker's
-# business: the worker adds a grant to its local relay to the launch entry
-# (BonitoWorker's `inject_mcp_grant`), so neither a server address nor a secret
-# is handed to the MCP process or anything it spawns.
-# At a chat's creation, before its first bring-up asks the worker for the
-# packages' rule files, it is told the rest.
-mcp_env(state::ServerState, project_id::AbstractString) =
-    mcp_env(state, project_id, agents_prompt_appendix(state, project_id))
-function mcp_env(state::ServerState, project_id::AbstractString, instructions::AbstractString;
-                 system_prompt::Bool = false)
-    env = Dict{String,String}("BONITOAGENTS_PROJECT_ID" => String(project_id),
-        "BONITOAGENTS_INSTRUCTIONS" => String(instructions),
-        "BONITOAGENTS_PROCESS_EPOCH" => managed_process_epoch(state,project_id))
-    # The agent has them as its system prompt: the handshake leaves them out
-    # (`BonitoMCP.mcp_instructions`); `bt_help(topic="chat")` still returns them.
-    system_prompt && (env["BONITOAGENTS_SYSTEM_PROMPT"] = "1")
-    # The ONE thing that turns on the `bt_dev_*` server-introspection tools in
-    # that chat's MCP process. Keyed on the project's persisted `dev_mode` flag,
-    # so a normal chat can never see them — not even one whose cwd happens to be
-    # the BonitoAgents checkout.
-    p = get(state.projects[], String(project_id), nothing)
-    p !== nothing && p.dev_mode && (env["BONITOAGENTS_DEV_TOOLS"] = "1")
-    return env
-end
+# That server is launched with its command and nothing else from us. The worker
+# adds a grant to its local relay (BonitoWorker's `inject_mcp_grant`), and the
+# rest the MCP asks over that channel (`dev_op(::Val{:session})`). Not in its
+# environment: everything the MCP process starts inherits that, its eval workers
+# running user code included, and the instructions alone can be past what Linux
+# lets one variable hold (E2BIG; the chats with many `dev/` packages lost every
+# `bt_*` tool, 2026-12-21).
 
 """
-    refresh_injected_env(mcp, state, project_id, instructions; system_prompt = false) -> Vector{MCPServer}
+    chat_session(agent, dev_mode) -> Dict
 
-`mcp` with OUR injected server's environment re-derived from live state, ready
-to spawn. Everything else about it (command, args) and every other entry is left
-untouched.
-
-Called from `start!(::WorkerAgent)` so the environment an MCP process is spawned
-with always reflects the project as it is NOW, not as it was when the chat's
-`WorkerAgent` was constructed. `MCPServer` is immutable, so this rebuilds the
-one entry rather than mutating it.
-
-An empty `project_id` (no project matched the agent's worker + path) means there
-is nothing to derive from, so the existing environment is kept — overwriting it
-with `mcp_env(state, "")` would blank the project id the MCP needs to
-speak for its chat.
+What a chat's MCP process asks the server once, over its control channel: the
+instructions the agent's session started with (`start!`), whether the agent has
+them as its system prompt already (then the MCP handshake leaves them out), and
+whether the chat is in dev mode (the `bt_dev_*` tools). Asked at the handshake,
+so a restart after the "Dev mode" switch brings the tools.
 """
-function refresh_injected_env(mcp::AbstractVector{ACP.MCPServer}, state::ServerState,
-                              project_id::AbstractString, instructions::AbstractString;
-                              system_prompt::Bool = false)
-    (isempty(mcp) || isempty(project_id)) && return mcp
-    env = mcp_env(state, project_id, instructions; system_prompt)
-    return ACP.MCPServer[s.name == INJECTED_MCP_NAME ?
-                         ACP.MCPServer(s.name, s.command; args = s.args, env = env) : s
-                         for s in mcp]
+chat_session(a::WorkerAgent, dev_mode::Bool) = Dict{String,Any}(
+    "instructions"  => a.instructions,
+    "system_prompt" => instructions_as_system_prompt(a.provider),
+    "dev_tools"     => dev_mode)
+
+function dev_op(state::ServerState, ::Val{:session}, ::AbstractDict, caller::String)
+    model = lock(() -> get(state.chat_models, caller, nothing), state.lock)
+    model === nothing && error("this MCP server's chat '$caller' has no session on the server")
+    p = get(state.projects[], caller, nothing)
+    return chat_session(model.agent, p !== nothing && p.dev_mode)
 end
 
 # ── Host-side page-root wiring (per stable browser tab root session) ─────────

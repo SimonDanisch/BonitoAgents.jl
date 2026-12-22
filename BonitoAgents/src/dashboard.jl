@@ -396,8 +396,8 @@ function bring_up_project_session!(state::ServerState, p::ProjectInfo;
     # The worker reports its BonitoMCP launch as a `julia` binary (`mcp_path`)
     # plus an argv array (`mcp_args`) — no shell wrapper, so it's identical on
     # Windows. claude-agent-acp spawns `command + args` directly.
-    # `env` carries the chat's identity; the worker adds its relay grant
-    # (BonitoWorker's `inject_mcp_grant`), the MCP's only way to the server.
+    # The worker adds its relay grant (BonitoWorker's `inject_mcp_grant`), the
+    # MCP's only way to the server, which it asks the rest (`chat_session`).
     #
     # The server name must NOT collide with any MCP server the user has in their
     # global/project config: claude-agent-acp runs the agent with
@@ -406,9 +406,7 @@ function bring_up_project_session!(state::ServerState, p::ProjectInfo;
     # shadows the one we inject here, and the tools silently vanish. `btworker`
     # is deliberately specific to avoid that — see `mcp__btworker__*` tool names.
     mcp = isempty(w.mcp_path) ? AgentClientProtocol.MCPServer[] :
-        [AgentClientProtocol.MCPServer(INJECTED_MCP_NAME, w.mcp_path;
-                                       args = w.mcp_args,
-                                       env  = mcp_env(state, p.id))]
+        [AgentClientProtocol.MCPServer(INJECTED_MCP_NAME, w.mcp_path; args = w.mcp_args)]
 
     # The agent carries everything start! needs — the `resume_session_id` (so
     # bring-up uses session/load) and the agent this thread was last used with.

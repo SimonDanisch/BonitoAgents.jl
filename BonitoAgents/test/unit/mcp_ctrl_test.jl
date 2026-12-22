@@ -1,6 +1,6 @@
 @testitem "unit:mcp_ctrl" tags = [:unit] setup = [LinkPair] begin
 
-# The MCP control channel, plus the server's rules → system-prompt `_meta` plumbing.
+# The MCP control channel, plus the instructions → system-prompt `_meta` plumbing.
 # More relay coverage (a real MCP subprocess, grants, replacement) is in
 # mcp_relay_test.jl and e2e/remote_eval_test.jl.
 #
@@ -12,9 +12,9 @@
 #      pending_rpcs is exercised). The SAME channel also carries the debug
 #      chat's `bt_dev_*` requests in the opposite direction (MCP → server →
 #      reply), which is exercised here too.
+#      The chat's MCP asks for the chat's instructions over it too.
 #   2. `session_meta`: a Claude session gets the instructions as its whole
 #      system prompt and loads nothing from `~/.claude`; other agents get none.
-#   3. the server's rules round-trip through the database.
 
 using Test
 using Bonito
@@ -22,7 +22,7 @@ using BonitoAgents
 import BonitoMCP, BonitoWorker, WorkerLink
 const BT = BonitoAgents
 
-@testset "MCP control channel + server rules" begin
+@testset "MCP control channel + instructions" begin
 
     @testset "session_meta" begin
         claude = BT.AgentProviders.ClaudeCodeAgent()
@@ -51,23 +51,12 @@ const BT = BonitoAgents
         @test BT.reads_project_rule_file(codex)
     end
 
-    @testset "server rules round-trip" begin
-        state = BT.ServerState(; state_dir = mktempdir(),
-                                 working_dir = mktempdir())
-        @test BT.rule_doc(state.db, "server") == ""
-        BT.store_rule_doc!(state.db, "server", "", "## House rules\nBe pedantic.\n"; by = "test")
-        @test BT.rule_doc(state.db, "server") == "## House rules\nBe pedantic."
-        # Clearing works too.
-        BT.store_rule_doc!(state.db, "server", "", ""; by = "test")
-        @test BT.rule_doc(state.db, "server") == ""
-    end
-
     @testset "agents_prompt_appendix: built-in rules always ride along" begin
         state = BT.ServerState(; state_dir = mktempdir(),
                                  working_dir = mktempdir())
-        # No server rules → the appendix IS the built-in rules (never empty,
-        # so every Claude session gets the house rules).
-        @test BT.agents_prompt_appendix(state) == BT.BUILTIN_AGENT_RULES
+        # No chat → the appendix IS the built-in rules (never empty, so every
+        # Claude session gets the house rules).
+        @test BT.agents_prompt_appendix(state, "") == BT.BUILTIN_AGENT_RULES
         @test occursin("bt_julia_eval", BT.BUILTIN_AGENT_RULES)
         # Every background-capable tool is NAMED, so the agent is told what to
         # reach for instead of inventing a shell incantation...
@@ -82,12 +71,8 @@ const BT = BonitoAgents
         for shell in ("run_in_background", "nohup", "disown", "setsid", "screen -dm", "tmux new -d")
             @test occursin(shell, BonitoMCP.help_text("background"))
         end
-        # The server's rules compose AFTER the built-in rules.
-        BT.store_rule_doc!(state.db, "server", "", "## House rules\nBe pedantic."; by = "test")
-        appendix = BT.agents_prompt_appendix(state)
-        @test startswith(appendix, BT.BUILTIN_AGENT_RULES)
-        @test endswith(appendix, "Be pedantic.")
-        # And the composed appendix is what a Claude session gets as its prompt.
+        # The composed appendix is what a Claude session gets as its prompt.
+        appendix = BT.agents_prompt_appendix(state, "")
         m = BT.session_meta(BT.AgentProviders.ClaudeCodeAgent(), appendix)
         @test m["_meta"]["systemPrompt"] == appendix
     end
@@ -157,8 +142,10 @@ const BT = BonitoAgents
                 @test_throws Exception BonitoMCP.call_server("inspect"; section = "bogus")
 
                 # And through the registered TOOL, exactly as the agent calls it
-                # — including the gate that decides whether it exists at all.
-                withenv("BONITOAGENTS_DEV_TOOLS" => "1") do
+                # — including the gate that decides whether it exists at all:
+                # what the server said at the handshake (`chat_session`).
+                BonitoMCP.SERVER.control.session = Dict{String,Any}("dev_tools" => true)
+                try
                     tool = only(filter(t -> t.name == "bt_dev_inspect",
                                        BonitoMCP.available_tools()))
                     res = tool.handler(Dict{String,Any}("section" => "overview"))
@@ -175,9 +162,78 @@ const BT = BonitoAgents
                     @test revoked["isError"]
                     @test occursin("Dev mode is off", revoked["content"][1]["text"])
                     BT.set_dev_mode!(state, "ctrl-proj", true)
+                finally
+                    BonitoMCP.SERVER.control.session = nothing
                 end
-                withenv("BONITOAGENTS_DEV_TOOLS" => nothing) do
-                    @test !any(t -> t.name == "bt_dev_inspect", BonitoMCP.available_tools())
+                @test !any(t -> t.name == "bt_dev_inspect", BonitoMCP.available_tools())
+            end
+            # ── the chat's instructions: asked over the channel ──────────────
+            # Never through the environment: with the rule files of a big dev/
+            # folder they passed Linux's 128 KiB for one variable, and the
+            # chat's MCP server did not start at all (E2BIG, 2026-12-21).
+            @testset "the chat's session (MCP → server → reply)" begin
+                # Asked over the channel, never read from the environment: past
+                # 128 KiB one variable kept the MCP from starting at all.
+                text = "Rules of a big dev/ folder.\n" * "x"^200_000
+                handshake(id) = (out = IOBuffer();
+                                 BonitoMCP.dispatch!(out, Dict("id" => id, "method" => "initialize"));
+                                 BT.JSON.parse(String(take!(out)))["result"])
+                ask_again() = (BonitoMCP.SERVER.control.session = nothing)
+                listed() = (out = IOBuffer();
+                            BonitoMCP.dispatch!(out, Dict{String,Any}("jsonrpc" => "2.0", "id" => 9,
+                                "method" => "tools/list", "params" => Dict{String,Any}()));
+                            [t["name"] for t in BT.JSON.parse(String(take!(out)))["result"]["tools"]])
+                chat = state.projects[]["ctrl-proj"]
+                was = chat.dev_mode
+                for (provider, briefed) in (("Codex", true), ("ClaudeCode", false))
+                    agent = BT.WorkerAgent(state, "ctrl-worker", "/p"; project_id = "ctrl-proj",
+                                           provider = BT.find_provider(provider))
+                    agent.instructions = text
+                    state.chat_models["ctrl-proj"] = BT.ChatModel(state, mktempdir();
+                                                                  project_id = "ctrl-proj", agent)
+                    chat.dev_mode = false
+                    try
+                        ask_again()
+                        result = handshake(1)
+                        # Claude has them as its system prompt: not a second time.
+                        @test get(result, "instructions", nothing) == (briefed ? text : nothing)
+                        @test BonitoMCP.help_text("chat") == text
+                        # Dev mode as the server says, at the handshake.
+                        @test !("bt_dev_inspect" in listed())
+                        chat.dev_mode = true
+                        ask_again(); handshake(2)
+                        @test "bt_dev_inspect" in listed()
+                    finally
+                        delete!(state.chat_models, "ctrl-proj")
+                    end
+                end
+                chat.dev_mode = was
+                # Nothing to ask: the handshake still succeeds, and says why.
+                ask_again()
+                @test_throws r"has no session on the server" BonitoMCP.workflow_instructions()
+                said = handshake(3)["instructions"]
+                @test startswith(said, BonitoMCP.AGENT_CORE)
+                @test occursin("has no session on the server", said)
+                @test !("bt_dev_inspect" in listed())
+                ask_again()
+            end
+            @testset "a job belongs to the session its channel came from" begin
+                ch = only(BT.mcp_channels_for(state, "ctrl-proj"))
+                @test ch.epoch == BT.managed_process_epoch(state, "ctrl-proj")
+                # Whatever epoch the request names, the channel's is the one checked:
+                # once the session ended, its MCP starts nothing.
+                w = BT.WorkerInfo("ctrl-worker", "ctrl-worker", nothing, "ctrl-worker", "/home/u",
+                                  "julia", String[], "/p", :online, BT.now(BT.UTC))
+                w.capabilities = ["managed_process"]
+                state.workers[]["ctrl-worker"] = w
+                try
+                    BT.close_managed_processes!(state, "ctrl-proj")
+                    @test ch.epoch != BT.managed_process_epoch(state, "ctrl-proj")
+                    @test_throws r"agent session ended" BonitoMCP.call_server("managed_process";
+                        action = "start", id = "late", argv = ["true"],
+                        epoch = BT.managed_process_epoch(state, "ctrl-proj"))
+                finally
+                    delete!(state.workers[], "ctrl-worker")
                 end
             end
             # ── the apps' tools: listed next to ours, calls forwarded ────────

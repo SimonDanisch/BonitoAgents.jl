@@ -151,7 +151,7 @@
             @test TK.wait_for(server, "the switch reads on",
                 "$(remote_state) === 'on'"; timeout = 10) == true
             server.agent_fn[] = _ -> [real_eval(
-                "string(\"host=\", get(ENV, \"BONITOAGENTS_EVAL_HOST_WORKER\", \"none\"))";
+                "string(\"host=\", get(ENV, \"BONITOAGENTS_OWNER_WORKER\", \"none\"))";
                 worker = "worker-b", id = "re-on"), TK.end_turn()]
             TK.send_message(server, "now for real")
             # First use spawns the host on B and waits for it to dial back (a
@@ -277,7 +277,7 @@
             @test p2.remote_eval === true
             @test p.remote_eval === false            # the first thread's switch is untouched
             server.agent_fn[] = _ -> [real_eval(
-                "string(\"host=\", get(ENV, \"BONITOAGENTS_EVAL_HOST_WORKER\", \"none\"))";
+                "string(\"host=\", get(ENV, \"BONITOAGENTS_OWNER_WORKER\", \"none\"))";
                 worker = "worker-b", id = "re-sibling"), TK.end_turn()]
             TK.send_message(server, "run on worker-b from the sibling")
             @test TK.wait_for(server, "the sibling's eval ran on worker B under its own switch",

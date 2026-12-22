@@ -201,19 +201,24 @@ with `bt_julia_restart`.
     workflow_instructions() -> String
 
 This chat's instructions as the server composed them at session start (rules
-included), or the core alone outside BonitoAgents.
+included), asked from the server (`chat_session`); the core alone outside
+BonitoAgents.
 """
-workflow_instructions() = get(ENV, "BONITOAGENTS_INSTRUCTIONS", AGENT_CORE)
+workflow_instructions() = workflow_instructions(relay_grant())
+workflow_instructions(::Nothing) = AGENT_CORE
 
 """
     mcp_instructions() -> String
 
 What the MCP handshake says: the chat's instructions, unless the agent got them
-as its system prompt already (Claude, `BONITOAGENTS_SYSTEM_PROMPT=1`), which
-would put them in its context twice.
+as its system prompt already (Claude), which would put them in its context
+twice.
+
+When the server cannot be asked, the handshake still succeeds, with the core
+and the reason: failing it would cost the agent every tool of this server.
 """
-mcp_instructions() =
-    get(ENV, "BONITOAGENTS_SYSTEM_PROMPT", "") == "1" ? "" : workflow_instructions()
+mcp_instructions() = mcp_instructions(relay_grant())
+mcp_instructions(::Nothing) = AGENT_CORE
 
 const HELP_TOPICS = Dict{String,Function}(
     "chat"       => workflow_instructions,
