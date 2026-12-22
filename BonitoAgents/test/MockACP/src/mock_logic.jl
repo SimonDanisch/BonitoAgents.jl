@@ -100,6 +100,11 @@ STRICT_LOAD::Bool       = false
 TOOL_SEQ::Int           = 1
 const CONFIG_OPTIONS = Ref{Vector{Any}}(Any[])
 const ACTIVE_PROMPTS = Ref(0)
+# Requests this agent sent the client (an `ask` event), by JSON-RPC id: the
+# dispatcher loop hands each response to the turn that waits on it.
+const CLIENT_REPLIES = Dict{Int,Channel{Any}}()
+const CLIENT_REPLIES_LOCK = ReentrantLock()
+const NEXT_CLIENT_ID = Ref(1_000_000)
 # A prompt the dispatcher is answering, and the tool call it waits on, if any.
 mutable struct Answering
     tool::Union{Nothing,String}
@@ -184,12 +189,26 @@ upd(kind::AbstractString, payload::AbstractDict) = emit(Dict(
     "params"  => Dict("sessionId" => SESSION,
                       "update"    => merge(Dict("sessionUpdate" => kind), payload))))
 
-agent_chunk(text)   = upd("agent_message_chunk",
-    Dict("content" => Dict("type" => "text", "text" => text)))
-user_chunk(text)    = upd("user_message_chunk",
-    Dict("content" => Dict("type" => "text", "text" => text)))
-thought_chunk(text) = upd("agent_thought_chunk",
-    Dict("content" => Dict("type" => "text", "text" => text)))
+# `id`: the chunk's `messageId`, which claude-agent-acp puts on every piece of a
+# message (live and on replay); `nothing` sends none.
+text_chunk(kind, text, id) = upd(kind, merge(
+    Dict{String,Any}("content" => Dict("type" => "text", "text" => text)),
+    id === nothing ? Dict{String,Any}() : Dict{String,Any}("messageId" => id)))
+agent_chunk(text; id = nothing)   = text_chunk("agent_message_chunk", text, id)
+user_chunk(text; id = nothing)    = text_chunk("user_message_chunk", text, id)
+thought_chunk(text; id = nothing) = text_chunk("agent_thought_chunk", text, id)
+
+# A context compaction, as claude-agent-acp reports it to a client with the
+# `session.compaction` capability (TestKit's `compaction`).
+function compaction_update(ev::AbstractDict)
+    fields = Dict{String,Any}("compactionId" => String(get(ev, "id", "compaction-1")),
+                              "status" => String(get(ev, "status", "completed")))
+    summary = String(get(ev, "summary", ""))
+    isempty(summary) || (fields["summary"] = [Dict("type" => "text", "text" => summary)])
+    err = String(get(ev, "error", ""))
+    isempty(err) || (fields["error"] = err)
+    upd("compaction_update", fields)
+end
 tool_call(status; id = "tc1", kind = "execute", title = "mock tool",
           extra = Dict{String,Any}()) = upd("tool_call",
     merge(Dict{String,Any}(
@@ -240,6 +259,19 @@ sub_meta(ev::AbstractDict) =
 
 resp(id, result) =
     id === nothing ? nothing : emit(Dict("jsonrpc" => "2.0", "id" => id, "result" => result))
+
+# Send the client a request, as an agent asks its user, and wait for the answer:
+# the response frame, with its `result` or `error`.
+function client_request(method::AbstractString, params)
+    ch = Channel{Any}(1)
+    id = lock(CLIENT_REPLIES_LOCK) do
+        NEXT_CLIENT_ID[] += 1
+        CLIENT_REPLIES[NEXT_CLIENT_ID[]] = ch
+        NEXT_CLIENT_ID[]
+    end
+    emit(Dict("jsonrpc" => "2.0", "id" => id, "method" => String(method), "params" => params))
+    return take!(ch)
+end
 
 resp_error(id, code, message) =
     emit(Dict("jsonrpc" => "2.0", "id" => id,
@@ -507,6 +539,8 @@ function emit_post_event(ev::AbstractDict)
     et = String(get(ev, "type", ""))
     if et == "text"
         agent_chunk(String(ev["text"]))
+    elseif et == "compaction"
+        compaction_update(ev)       # the adapter compacting an idle session
     elseif et == "usage"
         emit_usage(ev)
     elseif et == "recorded"
@@ -546,17 +580,24 @@ function run_dispatcher_replay()
     println(sock, JSON.json(Dict("replay" => SESSION)))
     flush(sock)
     next_tool_id = 1
+    next_msg_id = 1
     while !eof(sock)
         line = try readline(sock) catch e; e isa Base.IOError || rethrow(); break end   # TestKit hung up
         isempty(line) && continue
         ev = JSON.parse(line)
         et = String(get(ev, "type", ""))
+        # Every replayed event is a whole message of its own, with its own id,
+        # as claude-agent-acp's replay sends them.
+        msg_id = "replay-msg-$(next_msg_id)"
+        next_msg_id += 1
         if et == "user"
-            user_chunk(String(ev["text"]))
+            user_chunk(String(ev["text"]); id = msg_id)
         elseif et == "text"
-            agent_chunk(String(ev["text"]))
+            agent_chunk(String(ev["text"]); id = msg_id)
         elseif et == "thought"
-            thought_chunk(String(ev["text"]))
+            thought_chunk(String(ev["text"]); id = msg_id)
+        elseif et == "compaction"
+            compaction_update(ev)
         elseif et == "tool"
             tool_call(String(get(ev, "status", "completed"));
                       id    = String(get(ev, "id", "replay-tc$(next_tool_id)")),
@@ -632,6 +673,8 @@ function run_dispatcher_prompt(prompt_id; prompt_text = LAST_PROMPT[])
             agent_chunk(String(ev["text"]))
         elseif et == "thought"
             thought_chunk(String(ev["text"]))
+        elseif et == "compaction"
+            compaction_update(ev)
         elseif et == "sub_text"
             # A SUBAGENT's prose: the same agent_message_chunk frame as
             # `text`, but tagged with the parent Task's tool_use id via
@@ -1017,6 +1060,12 @@ function run_dispatcher_prompt(prompt_id; prompt_text = LAST_PROMPT[])
             # The agent's slash-command set (complete state).
             upd("available_commands_update",
                 Dict("availableCommands" => get(ev, "commands", Any[])))
+        elseif et == "ask"
+            # The agent asks the user: a permission request (`session/request_permission`)
+            # or a form question (`elicitation/create`, AskUserQuestion), and the
+            # turn waits for the answer, which it then says.
+            answer = client_request(String(ev["method"]), merge(ev["params"], Dict("sessionId" => SESSION)))
+            agent_chunk("Answer: " * JSON.json(get(answer, "result", get(answer, "error", nothing))))
         elseif et == "delay"
             # Pace the stream WITHOUT ending the turn — the frames already
             # emitted stay live (e.g. the pinned todo panel) while the test
@@ -1183,7 +1232,11 @@ function dispatch_loop()
         end
         method = String(get(msg, "method", ""))
         id     = get(msg, "id", nothing)
-        if method == "initialize" && id !== nothing
+        if isempty(method) && id isa Integer
+            # The client's answer to one of our own requests (`client_request`).
+            waiting = lock(() -> pop!(CLIENT_REPLIES, id, nothing), CLIENT_REPLIES_LOCK)
+            waiting === nothing || put!(waiting, msg)
+        elseif method == "initialize" && id !== nothing
             caps = get(get(msg, "params", Dict()), "clientCapabilities", Dict())
             air = get(get(get(caps, "_meta", Dict()), "jetbrains", Dict()), "air", Dict())
             SESSION_NOTICE_SUPPORTED[] = get(air, "version", 0) == 1 &&

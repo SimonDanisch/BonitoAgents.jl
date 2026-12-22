@@ -41,7 +41,7 @@ BonitoMCP = {path = "../../BonitoMCP"}
 BonitoWorker = {path = "../../BonitoWorker"}
 RemoteSync = {path = "../../RemoteSync"}
 ElectronCall = {url = "https://github.com/IanButterworth/ElectronCall.jl.git", rev = "sd/testsuite"}
-BonitoBook = {url = "https://github.com/SimonDanisch/BonitoBook.jl.git", rev = "sd/llm-improvements"}
+BonitoBook = {url = "https://github.com/SimonDanisch/BonitoBook.jl.git", rev = "main"}
 
 WorkerLink = {path = "../../WorkerLink"}
 

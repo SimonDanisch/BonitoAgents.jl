@@ -1,7 +1,7 @@
-# "Export as Markdown" for a chat reopened from disk. `load_history` brings a
+# "Export as Markdown" for a reopened chat. `load_history` brings a
 # tool call back by its built-in kind only, with empty typed fields: a Bash or a
 # bt_julia_eval call returns as a generic message, an edit without its old and
-# new text. Their arguments and bodies are stored beside the chat. The export
+# new text. Their arguments and bodies are kept in the chat's history. The export
 # must still write the command, the edit's diff and the eval as a BonitoBook
 # cell, and the file must open in BonitoBook with the agent's code as cells.
 @testitem "unit:chat_export" tags = [:unit] begin
@@ -18,10 +18,8 @@
 
     # A call as `persist_tool_content!` stores it and `load_history` rebuilds it.
     function restored(id, kind, name, title, raw, content)
-        open(BT.tool_file(model.chat_dir, id), "w") do io
-            JSON.print(io, Dict("content" => Any[BT.tool_content_to_dict(c) for c in content],
-                                "rawInput" => raw))
-        end
+        BT.store_tool!(model.history, id, Dict("content" => Any[BT.tool_content_to_dict(c) for c in content],
+                                               "rawInput" => raw))
         m = BT.builtin_msg_type(kind, name)(
             BT.Message(id, kind, name, title, "completed", "", time(), time(), nothing))
         m.message.chat = model
@@ -58,7 +56,7 @@
     shown = restored("toolu_show", "other", "bt_show", "bt_show",
         Dict("path" => "/w/proj/loss.png", "title" => "Loss after 200 epochs"),
         [ACP.TextContent("shown: /w/proj/loss.png (image/png, 48.2KB)")])
-    @test eval1 isa BT.GenericToolMsg && bash isa BT.GenericToolMsg   # what chat.md gives back
+    @test eval1 isa BT.GenericToolMsg && bash isa BT.GenericToolMsg   # what a reload gives back
     @test edit isa BT.EditToolMsg && isempty(edit.old_string)
 
     append!(model.msgs_store, BT.ChatMsg[

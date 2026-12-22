@@ -175,6 +175,34 @@ end
 struct UserMessage <: StreamingMessage
     stream::MessageStream{String}
 end
+
+"""
+    Compaction <: StreamingMessage
+
+A context compaction: the agent's runtime summarising the conversation so far so
+it fits its context window again (`CompactionUpdateNotif`). One object, updated
+in place like a `ToolCall`, so its stream holds only the newest state: `status`
+goes `in_progress` → `completed` / `failed` / `cancelled`, and `summary` fills
+in, streamed or with the last update. A replayed one arrives completed.
+"""
+mutable struct Compaction <: StreamingMessage
+    const id::String
+    status::String
+    summary::String
+    error::String
+    const stream::MessageStream{Compaction}
+end
+fold!(items::Vector{Compaction}, c::Compaction) = (empty!(items); push!(items, c))
+deliver(f, items::Vector{Compaction}, cursor::Int) =
+    (isempty(items) || f(items[end]); cursor + 1)
+
+function Compaction(u::CompactionUpdateNotif)
+    c = Compaction(u.compaction_id, u.status, u.summary, u.error, MessageStream{Compaction}())
+    fold_item!(c.stream, c)   # seeded, as `seeded_stream`: a reader looking now sees it
+    return c
+end
+Base.close(c::Compaction) = close(c.stream)
+is_terminal(c::Compaction) = c.status in ("completed", "failed", "cancelled")
 """
     ToolCall <: Message
 
@@ -577,6 +605,8 @@ end
 # reusable rather than spent.
 mutable struct TurnState
     current_message::Union{Message,Nothing}
+    # The agent's id of the current text message ("" when it sends none).
+    message_id::String
     tools::Dict{String,ToolCall}
     # Everything the current text message has received so far — used by
     # `text!` to drop claude-agent-acp's handoff duplicate (see there).
@@ -586,8 +616,16 @@ mutable struct TurnState
     # the middle of, and whatever ends the stream has to finish it. The agent
     # always resends the whole list, so last-one-wins is the whole state.
     plan::Union{Vector{PlanEntry},Nothing}
+    # Compactions still running, by id; like `tools`, they can span a boundary.
+    compactions::Dict{String,Compaction}
+    # Compactions already finished. claude-agent-acp can repeat a terminal
+    # status for the same id without the summary (`finish` with
+    # `enrichTerminal` in its context-compaction.js); that must not open a
+    # second, empty one.
+    finished_compactions::Set{String}
 end
-TurnState() = TurnState(nothing, Dict{String,ToolCall}(), "", nothing)
+TurnState() = TurnState(nothing, "", Dict{String,ToolCall}(), "", nothing,
+                        Dict{String,Compaction}(), Set{String}())
 
 # Closing the stream at a boundary finishes the trailing message and any
 # still-open tools, and leaves the state ready for what comes next.
@@ -614,6 +652,7 @@ TurnState() = TurnState(nothing, Dict{String,ToolCall}(), "", nothing)
 function seal_message!(st::TurnState)
     st.current_message === nothing || close(st.current_message)
     st.current_message = nothing
+    st.message_id = ""
     st.acc = ""            # the handoff-duplicate window ends with the message
     return nothing
 end
@@ -642,6 +681,15 @@ function close_turn!(out::Channel, st::TurnState)
         close(tc)
     end
     empty!(st.tools)
+    # A compaction the stream ended under never finishes; claude-agent-acp says
+    # `cancelled` itself at a turn's end, this covers the stream dying.
+    for c in values(st.compactions)
+        c.status = "cancelled"
+        put!(c.stream, c)
+        close(c)
+        push!(st.finished_compactions, c.id)
+    end
+    empty!(st.compactions)
     if st.plan !== nothing
         entries = st.plan
         st.plan = nothing
@@ -669,7 +717,7 @@ text_of(u::UserMessageChunk)  = u.content isa TextContent ? u.content.text : not
 
 # Three thin arms — the only place the wire chunk types appear — pick which
 # message kind a text delta belongs to; everything else is `append!`/`close`.
-parse_update!(out, st, u::AgentMessageChunk) = text!(out, st, AgentMessage, text_of(u))
+parse_update!(out, st, u::AgentMessageChunk) = text!(out, st, AgentMessage, text_of(u), u.message_id)
 # A notice reads as the adapter writes it for a client without the capability
 # (claude-agent-acp's `noticeTranscriptText` + `transcriptBlock`): a blockquote
 # paragraph of its own, so the agent's next text does not run into it.
@@ -679,16 +727,66 @@ function notice_text(u::NoticeNotif)
     quoted = join((isempty(l) ? ">" : "> " * l for l in split(strip(line), r"\r?\n")), "\n")
     return "\n\n" * quoted * "\n\n"
 end
-parse_update!(out, st, u::AgentThoughtChunk) = text!(out, st, Thought,      text_of(u))
-parse_update!(out, st, u::UserMessageChunk)  = text!(out, st, UserMessage,  text_of(u))
+parse_update!(out, st, u::AgentThoughtChunk) = text!(out, st, Thought,      text_of(u), u.message_id)
+parse_update!(out, st, u::UserMessageChunk)  = text!(out, st, UserMessage,  text_of(u), u.message_id)
+
+# A compaction is its own message: it ends the text before it, and its updates
+# go to the one `Compaction` its first update opened. A replayed one, or one
+# whose opening was missed, arrives terminal and opens and finishes at once.
+# Updates after its end carry nothing new: the adapter sends the summary and
+# the error only with the first terminal status.
+function parse_update!(out, st, u::CompactionUpdateNotif)
+    u.compaction_id in st.finished_compactions && return nothing
+    seal_message!(st)
+    c = get(st.compactions, u.compaction_id, nothing)
+    if c === nothing
+        c = Compaction(u)
+        put!(out, c)
+    else
+        c.status = u.status
+        isempty(u.summary) || (c.summary = u.summary)
+        c.error = u.error
+        put!(c.stream, c)
+    end
+    if is_terminal(c)
+        delete!(st.compactions, c.id)
+        push!(st.finished_compactions, c.id)
+        close(c)
+    else
+        st.compactions[c.id] = c
+    end
+    return nothing
+end
+
+function parse_update!(out, st, u::CompactionSummaryChunk)
+    c = get(st.compactions, u.compaction_id, nothing)
+    c === nothing && return nothing   # the adapter streams only into an open one
+    c.summary *= u.text
+    put!(c.stream, c)
+    return nothing
+end
 
 function parse_update!(out, st, u::ToolCallNotif)
     st.current_message === nothing || (close(st.current_message); st.current_message = nothing)
+    # A second `tool_call` for a call that is still open says more about the
+    # same call (seen in claude-agent-acp logs). As a second message it would
+    # orphan the first one's stream, which then never closes, and
+    # `collect_replayed_updates` waits for it forever.
+    haskey(st.tools, u.tool_call_id) && return parse_update!(out, st, ToolCallUpdateNotif(u))
     tc = build_tool_call(u)
     put!(out, tc)
     is_terminal(tc.status) ? close(tc) : (st.tools[tc.id] = tc)
     return nothing
 end
+
+# A repeated `tool_call` as an update: only the fields the frame really carries,
+# so a missing status does not fall back to "pending" and a missing title does
+# not blank the call's.
+ToolCallUpdateNotif(u::ToolCallNotif) = ToolCallUpdateNotif(
+    u.tool_call_id, get(u.raw, "title", nothing), get(u.raw, "kind", nothing),
+    get(u.raw, "status", nothing), u.content, u.locations,
+    isempty(u.tool_name) ? nothing : u.tool_name,
+    isempty(u.raw_input) ? nothing : u.raw_input, u.raw)
 
 # Late rawInput/name: claude-agent-acp STREAMS tool input, so the initial
 # `tool_call` frequently arrives with an empty (or partial) `rawInput`; the
@@ -886,10 +984,13 @@ subagent_activity(::String, ::SessionUpdate) = nothing
 
 parse_update!(::Any, ::Any, ::SessionUpdate) = nothing   # UnknownUpdate: ignore, don't disturb the stream
 
-# Extend the open message if it's the same kind; else finish it and open a new one.
-function text!(out, st, ::Type{T}, text) where {T<:Message}
+# Extend the open message if it's the same kind and, when the agent names its
+# messages, the same message; else finish it and open a new one. Without the id
+# two user messages in a row became one (a compaction summary swallowed the
+# prompt after it).
+function text!(out, st, ::Type{T}, text, id::AbstractString = "") where {T<:Message}
     text === nothing && return nothing               # non-text / empty replay thought
-    if st.current_message isa T
+    if st.current_message isa T && (isempty(id) || isempty(st.message_id) || id == st.message_id)
         # Steering-handoff duplicate (claude-agent-acp 0.44.0): text that
         # streamed while the PREVIOUS prompt's loop was still active gets
         # re-forwarded as one assembled block by the next prompt's loop (its
@@ -899,9 +1000,11 @@ function text!(out, st, ::Type{T}, text) where {T<:Message}
         text == st.acc && !isempty(st.acc) && return nothing
         append!(st.current_message, text)
         st.acc *= text
+        isempty(st.message_id) && (st.message_id = String(id))
     else
         st.current_message === nothing || close(st.current_message)
         st.current_message = T(text)
+        st.message_id = String(id)
         st.acc = String(text)
         put!(out, st.current_message)                # delivered seeded with the first chunk
     end

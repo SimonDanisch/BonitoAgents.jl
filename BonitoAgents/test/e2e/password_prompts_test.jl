@@ -111,7 +111,8 @@
                 TK.eval_js(s, "[...$(prompt_card("sudo")).querySelectorAll('button')].find(b => b.textContent === 'Deny').click(); true")
                 @test TK.wait_for(s, "the refused call failed",
                     summary_has("sudo-refused", "failed"); timeout = 60, describe = "$(tool_card("sudo-refused"))?.innerText")
-                @test TK.eval_js(s, "!$(prompt_card("sudo"))")
+                # An answered card keeps its choice for a beat, then goes.
+                @test TK.wait_for(s, "the refused card goes", "!$(prompt_card("sudo"))"; timeout = 10)
             end
 
             if daemon !== nothing

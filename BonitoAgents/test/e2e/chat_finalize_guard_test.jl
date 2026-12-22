@@ -113,7 +113,7 @@
             "(() => { const b = $(VISBUB); return !!b && (b.innerText||'').includes('chunk-b'); })()";
             timeout = 30) == true
 
-        # Mirror `onSummaryFinal`'s DOM fallback: an `agent_final` whose id is NOT
+        # The DOM fallback: an `agent_final` whose id is NOT
         # in `nodeById` (evicted / id mismatch) must not be silently dropped — it
         # paints the last agent bubble by DOM query. Use a bogus id so the
         # `nodeById` lookup misses and the fallback path runs.

@@ -1,6 +1,6 @@
 @testitem "unit:mcp_ctrl" tags = [:unit] setup = [LinkPair] begin
 
-# The MCP control channel, plus the AGENTS.md → system-prompt `_meta` plumbing.
+# The MCP control channel, plus the server's rules → system-prompt `_meta` plumbing.
 # More relay coverage (a real MCP subprocess, grants, replacement) is in
 # mcp_relay_test.jl and e2e/remote_eval_test.jl.
 #
@@ -12,9 +12,9 @@
 #      pending_rpcs is exercised). The SAME channel also carries the debug
 #      chat's `bt_dev_*` requests in the opposite direction (MCP → server →
 #      reply), which is exercised here too.
-#   2. `system_prompt_meta`: empty text ⇒ no `_meta` (params byte-identical
-#      to before); non-empty ⇒ the claude_code preset with `append`.
-#   3. `global_agents_md` round-trip through the state dir.
+#   2. `session_meta`: a Claude session gets the instructions as its whole
+#      system prompt and loads nothing from `~/.claude`; other agents get none.
+#   3. the server's rules round-trip through the database.
 
 using Test
 using Bonito
@@ -22,55 +22,74 @@ using BonitoAgents
 import BonitoMCP, BonitoWorker, WorkerLink
 const BT = BonitoAgents
 
-@testset "MCP control channel + AGENTS.md" begin
+@testset "MCP control channel + server rules" begin
 
-    @testset "system_prompt_meta" begin
-        @test BT.system_prompt_meta("") == Dict{String,Any}()
-        m = BT.system_prompt_meta("Always write tests.")
-        sp = m["_meta"]["systemPrompt"]
-        @test sp["type"] == "preset"
-        @test sp["preset"] == "claude_code"
-        @test sp["append"] == "Always write tests."
+    @testset "session_meta" begin
+        claude = BT.AgentProviders.ClaudeCodeAgent()
+        m = BT.session_meta(claude, "Always write tests.")["_meta"]
+        # Our instructions REPLACE Claude Code's prompt: a plain string, no preset.
+        @test m["systemPrompt"] == "Always write tests."
+        o = m["claudeCode"]["options"]
+        @test o["perTaskStopAffordance"] === true
+        # Nothing from `~/.claude` or the project's `.claude`: no settings, no
+        # CLAUDE.md, no skills, no MCP servers but ours.
+        @test o["settingSources"] == String[]
+        @test o["skills"] == String[]
+        @test o["strictMcpConfig"] === true
+        # The built-ins that need skills go with the skills.
+        @test Set(o["disallowedTools"]) == Set(["Skill", "Workflow", "ScheduleWakeup", "ReportFindings"])
+        @test o["settings"]["autoMemoryEnabled"] === false
+        # Without the user's settings Claude Code would delete transcripts after
+        # 30 days, and resuming a chat reads its transcript.
+        @test o["settings"]["cleanupPeriodDays"] >= 36500
+        @test !haskey(BT.session_meta(claude, "")["_meta"], "systemPrompt")
+        @test BT.instructions_as_system_prompt(claude)
+        @test !BT.reads_project_rule_file(claude)
+        codex = BT.AgentProviders.CodexAgent()
+        @test BT.session_meta(codex, "Always write tests.") == Dict{String,Any}()
+        @test !BT.instructions_as_system_prompt(codex)
+        @test BT.reads_project_rule_file(codex)
     end
 
-    @testset "global_agents_md round-trip" begin
+    @testset "server rules round-trip" begin
         state = BT.ServerState(; state_dir = mktempdir(),
                                  working_dir = mktempdir())
-        @test BT.global_agents_md(state) == ""
-        BT.set_global_agents_md!(state, "## House rules\nBe pedantic.\n")
-        @test BT.global_agents_md(state) == "## House rules\nBe pedantic."
+        @test BT.rule_doc(state.db, "server") == ""
+        BT.store_rule_doc!(state.db, "server", "", "## House rules\nBe pedantic.\n"; by = "test")
+        @test BT.rule_doc(state.db, "server") == "## House rules\nBe pedantic."
         # Clearing works too.
-        BT.set_global_agents_md!(state, "")
-        @test BT.global_agents_md(state) == ""
+        BT.store_rule_doc!(state.db, "server", "", ""; by = "test")
+        @test BT.rule_doc(state.db, "server") == ""
     end
 
     @testset "agents_prompt_appendix: built-in rules always ride along" begin
         state = BT.ServerState(; state_dir = mktempdir(),
                                  working_dir = mktempdir())
-        # No user AGENTS.md → the appendix IS the built-in rules (never empty,
+        # No server rules → the appendix IS the built-in rules (never empty,
         # so every Claude session gets the house rules).
         @test BT.agents_prompt_appendix(state) == BT.BUILTIN_AGENT_RULES
         @test occursin("bt_julia_eval", BT.BUILTIN_AGENT_RULES)
         # Every background-capable tool is NAMED, so the agent is told what to
         # reach for instead of inventing a shell incantation...
-        for tool in ("run_in_background", "background: true", "bt_julia_wait", "Task")
+        for tool in ("background=true", "bt_process", "bt_julia_wait", "bt_wait", "subagent")
             @test occursin(tool, BT.BUILTIN_AGENT_RULES)
         end
-        # ... and the shell forms that produce an UNTRACKED orphan are named
-        # too. Backgrounding this way yields no completion signal, no task-bar
-        # pill and no notification, so the agent falls back to polling — the
-        # zombie-watcher failure the rest of the rule is about.
-        for shell in ("nohup", "disown", "setsid", "screen -dm", "tmux new -d")
-            @test occursin(shell, BT.BUILTIN_AGENT_RULES)
+        @test occursin("nohup", BT.BUILTIN_AGENT_RULES)
+        # ... and the manual names every shell form that produces an UNTRACKED
+        # orphan. Backgrounding this way yields no completion signal, no
+        # task-bar pill and no notification, so the agent falls back to polling,
+        # the zombie-watcher failure the rest of the rule is about.
+        for shell in ("run_in_background", "nohup", "disown", "setsid", "screen -dm", "tmux new -d")
+            @test occursin(shell, BonitoMCP.help_text("background"))
         end
-        # User AGENTS.md composes AFTER the built-in rules.
-        BT.set_global_agents_md!(state, "## House rules\nBe pedantic.")
+        # The server's rules compose AFTER the built-in rules.
+        BT.store_rule_doc!(state.db, "server", "", "## House rules\nBe pedantic."; by = "test")
         appendix = BT.agents_prompt_appendix(state)
         @test startswith(appendix, BT.BUILTIN_AGENT_RULES)
         @test endswith(appendix, "Be pedantic.")
-        # And the composed appendix is what system_prompt_meta ships.
-        m = BT.system_prompt_meta(appendix)
-        @test m["_meta"]["systemPrompt"]["append"] == appendix
+        # And the composed appendix is what a Claude session gets as its prompt.
+        m = BT.session_meta(BT.AgentProviders.ClaudeCodeAgent(), appendix)
+        @test m["_meta"]["systemPrompt"] == appendix
     end
 
     @testset "control channel + interrupt round-trip" begin

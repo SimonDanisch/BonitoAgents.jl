@@ -398,7 +398,7 @@ end
             @test !haskey(only(stale).env, "BONITOAGENTS_DEV_TOOLS")
 
             BT.set_dev_mode!(st, "baked-env", true)
-            fresh = BT.refresh_injected_env(stale, st, "baked-env")
+            fresh = BT.refresh_injected_env(stale, st, "baked-env", "rules")
             @test haskey(only(fresh).env, "BONITOAGENTS_DEV_TOOLS")
             # Only the ENVIRONMENT is re-derived; how to launch it is the
             # worker's business and must survive untouched.
@@ -408,7 +408,7 @@ end
             # Revoking travels the same way, or "Dev mode: off" would leave the
             # tools attached until the chat was closed.
             BT.set_dev_mode!(st, "baked-env", false)
-            @test !haskey(only(BT.refresh_injected_env(stale, st, "baked-env")).env,
+            @test !haskey(only(BT.refresh_injected_env(stale, st, "baked-env", "rules")).env,
                           "BONITOAGENTS_DEV_TOOLS")
 
             # An MCP server we did NOT inject never gets handed the secret, and
@@ -416,9 +416,9 @@ end
             # an empty id would blank the project id the MCP dials back with).
             BT.set_dev_mode!(st, "baked-env", true)
             mixed = vcat(stale, [BT.AgentClientProtocol.MCPServer("theirs", "/bin/true")])
-            got = BT.refresh_injected_env(mixed, st, "baked-env")
+            got = BT.refresh_injected_env(mixed, st, "baked-env", "rules")
             @test isempty(only(s for s in got if s.name == "theirs").env)
-            @test BT.refresh_injected_env(mixed, st, "") === mixed
+            @test BT.refresh_injected_env(mixed, st, "", "rules") === mixed
 
             # And the flag is READABLE — not being reported is what made "am I
             # actually in dev mode?" the one question a debug chat could not

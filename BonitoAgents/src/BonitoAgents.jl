@@ -30,9 +30,8 @@ import Pkg
 
 # CommonMark for the chat-message renderer. Used in `chat.jl :: markdown_html`
 # (strict CommonMark fixes Julia's stdlib bug where `foo_bar_baz` italicizes
-# everything between the intraword `_`s) AND in `persistence.jl` for the
-# `+++` front-matter parse on chat.md. Hoisted here so the `const` parser in
-# chat.jl can resolve at include time — chat.jl is included before persistence.jl.
+# everything between the intraword `_`s). Hoisted here so the `const` parser in
+# chat.jl can resolve at include time.
 import CommonMark as CM
 
 import BonitoBook       # MonacoEditor / DiffEditor / Collapsible for tool rendering
@@ -46,6 +45,8 @@ bonito_asset(parts::AbstractString...) =
     Bonito.Asset(joinpath(pkgdir(@__MODULE__)::String, "assets", parts...))
 
 include("identity.jl")         # User, LocalAuth/ProxyAuth: who is on the other end (the proxy authenticates)
+include("history_db.jl")       # every chat's transcript, tool bodies and ACP frames: one SQLite file
+include("history_import.jl")   # the per-chat files from before the database, imported once
 include("state.jl")            # WorkerInfo, ProjectInfo, ServerState (single source of truth)
 include("job_progress.jl")     # durable job telemetry and its compact chat/sidebar views
 include("tunnel.jl")           # behind a tunnel: the login gate before every route
@@ -86,6 +87,8 @@ include("sidebar.jl")          # project_sidebar + auto-generated icons
 include("github.jl")           # "From GitHub" project template
 include("dev_api.jl")          # inspection API + the "Debug BonitoAgents" chat
 include("chat_messaging.jl")   # opt-in peer coordination, independent of dev tools
+include("history_search.jl")   # bt_history: agents search and read chats' histories, within their permissions
+include("rules.jl")            # the rules agents get: the server's, a user's, a folder's, the packages' in dev/
 include("diagnostics.jl")      # timings, browser tabs and their consoles, for the dev tools
 include("apps.jl")             # apps: permanent server parts with a chat, a pane and MCP tools of their own
 include("plugins.jl")          # opt-in app packages discovered from the server environment

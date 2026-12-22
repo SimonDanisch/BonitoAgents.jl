@@ -146,7 +146,7 @@ function managed_process_update!(state,worker,d; requested::Bool = false)
     chat = lock(() -> get(root_state(state).chat_models,pid,nothing),state.lock)
     chat === nothing || attach_process_tasks!(chat)
     chat === nothing || refresh_job_cards!(chat, String(d["id"]))
-    chat !== nothing && prompt_changed && chat_emit(chat, prompts_event(chat))
+    chat !== nothing && prompt_changed && show_asks!(chat)
     if chat !== nothing
         lock(() -> get(book.jobs[key],"notify_pending",false), book.lock) &&
             note_background!(chat, JobEndingNote(root_state(state), pid, key))
@@ -352,7 +352,7 @@ function worker_process_request(state::ServerState, p::ProjectInfo, w::WorkerInf
             if chat !== nothing
                 attach_process_tasks!(chat)
                 foreach(id -> refresh_job_cards!(chat,id),lost)
-                chat_emit(chat,prompts_event(chat))
+                show_asks!(chat)
             end
         end
     elseif result isa AbstractDict && haskey(result,"id") && action != "output"
@@ -539,13 +539,11 @@ function process_prompt_cards(state,pid::AbstractString)
     return [prompt_card(state,d) for d in records]
 end
 
-prompts_event(chat::ChatModel) = Dict{String,Any}("type"=>"prompts", "prompts"=>prompt_cards(chat))
-
 "Send a chat's open questions to its tabs, when the chat is open on the server."
-function show_prompts!(state, pid::AbstractString)
+function show_asks!(state, pid::AbstractString)
     root = root_state(state)
     chat = lock(() -> get(root.chat_models, pid, nothing), root.lock)
-    chat === nothing || chat_emit(chat, prompts_event(chat))
+    chat === nothing || show_asks!(chat)
     return nothing
 end
 
@@ -573,20 +571,22 @@ function answer_prompt!(view::ChatModel, key::AbstractString, secret::Union{Stri
         managed_process_update!(state,worker,response["result"])
     catch e
         e isa InterruptException && rethrow()
-        reply!(view, Dict{String,Any}("type"=>"prompt_error", "key"=>String(key), "error"=>sprint(showerror,e)))
+        reply!(view, Dict{String,Any}("type"=>"ask_error", "key"=>String(key), "error"=>sprint(showerror,e)))
     end)
     return nothing
 end
 
-function handle_command!(model::ChatModel, ::Any, cmd::PromptAnswerCommand)
-    startswith(cmd.key, "app_load:") || return answer_prompt!(model, cmd.key, cmd.secret)
+# The answer to a password prompt or an app load card (`AskAnswerCommand`):
+# the password, "yes", or `nothing` to refuse.
+function answer_prompt_card!(model::ChatModel, key::AbstractString, answer::Union{String,Nothing})
+    startswith(key, "app_load:") || return answer_prompt!(model, key, answer)
     # An app load waiting for a person (plugins.jl). `viewer` is the state of the
     # tab that clicked, so it knows whose click this is.
     try
-        answer_app_load!(model.viewer, model.project_id, cmd.key, cmd.secret !== nothing)
+        answer_app_load!(model.viewer, model.project_id, key, answer !== nothing)
     catch e
         e isa ErrorException || rethrow()
-        reply!(model, Dict{String,Any}("type" => "prompt_error", "key" => cmd.key, "error" => e.msg))
+        reply!(model, Dict{String,Any}("type" => "ask_error", "key" => String(key), "error" => e.msg))
     end
     return nothing
 end
@@ -752,15 +752,14 @@ function update_from_snap!(b::ProcessToolMsg, snap)
     return nothing
 end
 
-# Rebuilt from chat.md, the card has its persisted title and summary; a chat written
+# Rebuilt by a reload, the card has its kept title and summary; a chat written
 # before this card has only "bt_process" and a byte count there. Both are redone
-# from the call and the result stored beside the chat.
-function restore_call!(m::ProcessToolMsg, chat_dir::AbstractString)
-    (isempty(chat_dir) || m.reply !== nothing || !(tool_status(m) in ("completed", "failed"))) &&
-        return nothing
-    raw = stored_raw_input(chat_dir, tool_id(m))
+# from the call and the result the history kept.
+function restore_call!(m::ProcessToolMsg, history::ChatHistory)
+    (m.reply !== nothing || !(tool_status(m) in ("completed", "failed"))) && return nothing
+    raw = stored_raw_input(history, tool_id(m))
     raw === nothing || apply_input!(m, raw)
-    content = tool_content_for_render(m, chat_dir)
+    content = tool_content_for_render(m, history)
     isempty(content) && return nothing
     adopt_reply!(m, content)
     isempty(m.action) || (m.message.title = process_title(m))

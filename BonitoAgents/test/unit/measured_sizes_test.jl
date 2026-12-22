@@ -110,7 +110,7 @@
         tc = ACP.GenericTool("show-1", "other", "bt_show", "completed",
                              ACP.ToolContent[ACP.TextContent("shown: $(pic) (image/png, 4KB)")],
                              ACP.MessageStream{ACP.ToolCall}())
-        BT.persist_tool_content!(model.chat_dir, tc)
+        BT.persist_tool_content!(model.history, tc)
         m = BT.GenericToolMsg(BT.Message("show-1", "other", "", "bt_show", "completed", "", 0.0, 0.0, nothing))
         push!(model.msgs_store, m)
         d = BT.row_dict(model, m)

@@ -200,9 +200,9 @@ end
 # client says it stops them one by one; a Claude session always says so.
 @testset "a Claude session starts with per-task stops" begin
     model = headless_model()
-    meta = BT.session_meta(BT.ClaudeCodeAgent(), BT.shared(model).state, "proj")
+    meta = BT.session_meta(BT.ClaudeCodeAgent(), BT.agents_prompt_appendix(BT.shared(model).state, "proj"))
     @test meta["_meta"]["claudeCode"]["options"]["perTaskStopAffordance"] === true
-    @test BT.session_meta(nothing, BT.shared(model).state, "proj") == Dict{String,Any}()
+    @test BT.session_meta(nothing, "rules") == Dict{String,Any}()
 end
 
 @testset "finished! is the deterministic end (bar's loop off the file's fd-close)" begin

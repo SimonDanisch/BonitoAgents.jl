@@ -299,20 +299,20 @@ end
 
 # A transcript row as the browser gets it from history: the message's wire
 # form plus, for a tool, what its body's placeholder needs to hold its size.
-row_dict(model::ChatModel, m::ChatMsg) = msg_to_dict(m, model.chat_dir)
+row_dict(model::ChatModel, m::ChatMsg) = msg_to_dict(m, model.history)
 
 # The heights the body rendered at, and the picture's size (`media`) with what
 # the body holds besides it (`media_extra`). A picture shown from a file carries
 # no bytes to read it from (bt_show, codex's view): the size the browser
 # measured for that file, if it ever showed it.
 function row_dict(model::ChatModel, m::ToolMsg)
-    d = msg_to_dict(m, model.chat_dir)
+    d = msg_to_dict(m, model.history)
     id = tool_id(m)
     hs = body_heights(model, id)
     hs === nothing || (d["body_h"] = hs)
     if haskey(d, "show_mime") && !haskey(d, "media")
         st = shown_file(model.state, model.project_id, model.cwd,
-                        tool_content_for_render(m, model.chat_dir))
+                        tool_content_for_render(m, model.history))
         size = st === nothing ? nothing : media_size(st)
         size === nothing || (d["media"] = [size...])
     end

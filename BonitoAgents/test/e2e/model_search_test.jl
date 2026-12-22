@@ -25,15 +25,17 @@
         # EVERY selectable config pill is one of these dropdowns now (the native
         # `<select>` is gone — the OS drew its open list and no stylesheet
         # reached it), so permissions and effort have `.bt-msearch-item`s too.
-        # Scope to the MODEL pill, the one this suite is about.
-        model_js = """[...document.querySelectorAll('.bt-msearch')]
+        # Scope to the chat's MODEL pill, the one this suite is about: Settings
+        # has a model picker per agent too, in the page while it is hidden.
+        model_js = """[...document.querySelector('.bt-chatpane[aria-hidden=false]').querySelectorAll('.bt-msearch')]
             .find(w => (w.querySelector('.bt-msearch-trigger')?.textContent || '').startsWith('model:'))"""
         # Visible (non-`hidden`) rows in that dropdown — what filtering changes.
         shown_js = """(() => [...($(model_js))?.querySelectorAll('.bt-msearch-item') ?? []]
             .filter(e => !e.hidden).map(e => e.textContent.trim()))()"""
         open_js = "!!$(model_js)?.classList.contains('bt-msearch-open')"
-        # `.bt-msearch-input` is still unique: only a list past
-        # MODEL_SEARCH_THRESHOLD gets a filter box, and model (12) is the only one.
+        # The only VISIBLE `.bt-msearch-input` (what `set_input` takes): only a
+        # list past MODEL_SEARCH_THRESHOLD gets a filter box, model (12) is the
+        # only one, and Settings' copy is hidden.
 
         @testset "many choices render the searchable picker" begin
             @test TK.wait_for(server, "msearch picker present",

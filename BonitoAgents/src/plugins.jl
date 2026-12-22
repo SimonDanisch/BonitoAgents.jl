@@ -185,13 +185,13 @@ function await_load_approval(server::ServerState, p::ProjectInfo, path::Abstract
                          !in_server_env(id, path), Channel{Symbol}(1))
     lock(() -> (r.pending[req.key] = req), r.lock)
     timer = Timer(_ -> decide!(r, req.key, :expired), timeout)
-    show_prompts!(server, p.id)
+    show_asks!(server, p.id)
     try
         return take!(req.decision)
     finally
         close(timer)
         lock(() -> delete!(r.pending, req.key), r.lock)
-        show_prompts!(server, p.id)
+        show_asks!(server, p.id)
     end
 end
 

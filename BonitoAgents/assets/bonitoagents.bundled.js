@@ -487,6 +487,13 @@ async function mountCode(el, lib) {
     }
     bodyMounted(el);
 }
+const SUMMARY_HEADS = {
+    in_progress: 'Compacting the conversation…',
+    completed: 'Earlier conversation summarized',
+    failed: 'Compaction failed',
+    cancelled: 'Compaction cancelled'
+};
+const summaryHead = (status)=>SUMMARY_HEADS[status] || SUMMARY_HEADS.completed;
 const filterKey = (msg)=>msg.type === 'tool' ? 'tool:' + (msg.tool || 'other') : msg.type;
 const DEFAULT_HIDDEN = [
     'tool:ToolSearch'
@@ -1003,6 +1010,7 @@ class BonitoChat {
         }
         if (this.onEscapeKey) {
             document.removeEventListener('keydown', this.onEscapeKey, true);
+            window.removeEventListener('keydown', this.onEscapeAfterApp);
         }
         if (this.app) {
             this.onDragOver && this.app.removeEventListener('dragover', this.onDragOver);
@@ -1057,8 +1065,6 @@ class BonitoChat {
                 return;
             case 'msgs.count':
                 return this.applyCount(msg.n);
-            case 'msgs.reload':
-                return this.onMsgsReload(msg.n);
             case 'turn_begin':
                 this.turnSeq = msg.seq;
                 return;
@@ -1091,18 +1097,10 @@ class BonitoChat {
                 return this.onThinking(msg);
             case 'thinking_tokens':
                 return this.onThinkingTokens(msg.tokens);
-            case 'permission':
-                return this.onPermission(msg);
-            case 'permission_done':
-                return this.onPermissionDone(msg);
-            case 'question':
-                return this.onQuestion(msg);
-            case 'question_done':
-                return this.onPermissionDone(msg);
-            case 'prompts':
-                return this.onPrompts(msg);
-            case 'prompt_error':
-                return this.onPromptError(msg);
+            case 'asks':
+                return this.onAsks(msg);
+            case 'ask_error':
+                return this.onAskError(msg);
             case 'thought_final':
                 return this.onThoughtFinal(msg);
             case 'thought.body':
@@ -1121,8 +1119,8 @@ class BonitoChat {
                 return this.unqueueUser(msg);
             case 'user_requeue':
                 return this.requeueUser(msg);
-            case 'summary_final':
-                return this.onSummaryFinal(msg);
+            case 'summary_update':
+                return this.onSummaryUpdate(msg);
             case 'attach_error':
                 return this.showAttachError(msg.error || 'Attachment failed');
             case 'user':
@@ -1131,6 +1129,7 @@ class BonitoChat {
             case 'tool':
             case 'plan':
             case 'summary':
+            case 'note':
                 return this.appendNewMessage(msg);
         }
     }
@@ -1175,7 +1174,7 @@ class BonitoChat {
     }
     applyCount(n) {
         if (n < this.block.count) {
-            this.onMsgsReload(n);
+            this.startOver(n);
             return;
         }
         this.block.count = n;
@@ -1190,7 +1189,7 @@ class BonitoChat {
         }
         this.ensureWindow();
     }
-    onMsgsReload(n) {
+    startOver(n) {
         this.block.count = n;
         this.block.seq = null;
         if (this.lensActive) this.runLens(this.lensQuery);
@@ -1816,9 +1815,48 @@ class BonitoChat {
         this.busyEl?.classList.remove('bt-busy-suppressed');
         if (this.thinkingCountEl) this.thinkingCountEl.textContent = '';
     }
-    onPermission(msg) {
-        if (!msg.key || !Array.isArray(msg.options)) return;
-        if (this.container.querySelector(`.bt-permission-card[data-perm-key="${CSS.escape(msg.key)}"]`)) return;
+    onAsks(msg) {
+        const open = new Map((msg.asks || []).map((a)=>[
+                a.key,
+                a
+            ]));
+        for (const card of this.container.querySelectorAll('.bt-permission-card')){
+            if (open.has(card.dataset.permKey)) continue;
+            if (!card.classList.contains('bt-perm-answered')) card.remove();
+            else if (!card.dataset.leaving) {
+                card.dataset.leaving = '1';
+                setTimeout(()=>card.remove(), 1500);
+            }
+        }
+        for (const a of open.values()){
+            if (this.container.querySelector(`.bt-permission-card[data-perm-key="${CSS.escape(a.key)}"]`)) continue;
+            this.container.insertBefore(this.askCard(a), this.busyEl || null);
+        }
+        if (open.size && this.followMode) this.queueScrollToBottom();
+    }
+    askCard(a) {
+        switch(a.kind){
+            case 'permission':
+                return this.permissionCard(a);
+            case 'question':
+                return this.questionCard(a);
+            case 'sudo':
+            case 'secret':
+            case 'confirm':
+            case 'app_load':
+                return this.promptCard(a);
+            default:
+                throw new Error(`unknown question card kind: ${a.kind}`);
+        }
+    }
+    answerAsk(key, answer) {
+        this.comm.notify({
+            type: 'ask_answer',
+            key,
+            answer
+        });
+    }
+    permissionCard(msg) {
         const card = document.createElement('div');
         card.className = 'bt-permission-card';
         card.dataset.permKey = msg.key;
@@ -1837,30 +1875,14 @@ class BonitoChat {
                 card.classList.add('bt-perm-answered');
                 btn.classList.add('bt-perm-chosen');
                 row.querySelectorAll('button').forEach((b)=>b.disabled = true);
-                this.comm.notify({
-                    type: 'permission_answer',
-                    key: msg.key,
-                    optionId: opt.optionId
-                });
+                this.answerAsk(msg.key, opt.optionId);
             });
             row.appendChild(btn);
         }
         card.append(q, row);
-        this.container.insertBefore(card, this.busyEl || null);
-        if (this.followMode) this.queueScrollToBottom();
+        return card;
     }
-    onPermissionDone(msg) {
-        const card = this.container.querySelector(`.bt-permission-card[data-perm-key="${CSS.escape(msg.key || '')}"]`);
-        if (!card) return;
-        if (card.classList.contains('bt-perm-answered')) {
-            setTimeout(()=>card.remove(), 1500);
-        } else {
-            card.remove();
-        }
-    }
-    onQuestion(msg) {
-        if (!msg.key || !Array.isArray(msg.fields)) return;
-        if (this.container.querySelector(`.bt-permission-card[data-perm-key="${CSS.escape(msg.key)}"]`)) return;
+    questionCard(msg) {
         const card = document.createElement('div');
         card.className = 'bt-permission-card bt-question-card';
         card.dataset.permKey = msg.key;
@@ -1892,20 +1914,13 @@ class BonitoChat {
                 if (inp.value.trim() !== '') content[inp.dataset.fieldKey] = inp.value;
             }
             card.querySelectorAll('button, input').forEach((el)=>el.disabled = true);
-            this.comm.notify({
-                type: 'question_answer',
-                key: msg.key,
-                content
-            });
+            this.answerAsk(msg.key, content);
         };
         const skip = ()=>{
             if (card.classList.contains('bt-perm-answered')) return;
             card.classList.add('bt-perm-answered');
             card.querySelectorAll('button, input').forEach((el)=>el.disabled = true);
-            this.comm.notify({
-                type: 'question_skip',
-                key: msg.key
-            });
+            this.answerAsk(msg.key, null);
         };
         for (const f of selects){
             if ((f.title || f.description) && !instant) {
@@ -1973,22 +1988,7 @@ class BonitoChat {
         skipBtn.addEventListener('click', skip);
         actions.appendChild(skipBtn);
         card.appendChild(actions);
-        this.container.insertBefore(card, this.busyEl || null);
-        if (this.followMode) this.queueScrollToBottom();
-    }
-    onPrompts(msg) {
-        const open = new Map((msg.prompts || []).map((p)=>[
-                p.key,
-                p
-            ]));
-        for (const card of this.container.querySelectorAll('.bt-prompt-card')){
-            if (!open.has(card.dataset.permKey)) card.remove();
-        }
-        for (const p of open.values()){
-            if (this.container.querySelector(`.bt-prompt-card[data-perm-key="${CSS.escape(p.key)}"]`)) continue;
-            this.container.insertBefore(this.promptCard(p), this.busyEl || null);
-        }
-        if (open.size && this.followMode) this.queueScrollToBottom();
+        return card;
     }
     promptCard(p) {
         const el = (tag, cls, text)=>{
@@ -2023,30 +2023,23 @@ class BonitoChat {
         send.type = 'submit';
         actions.append(deny, send);
         card.append(error, actions);
-        const answer = (wire)=>{
+        const answer = (secret)=>{
             if (card.classList.contains('bt-perm-answered')) return;
             card.classList.add('bt-perm-answered');
             error.hidden = true;
             card.querySelectorAll('button, input').forEach((b)=>b.disabled = true);
-            this.comm.notify(wire);
+            this.answerAsk(p.key, secret);
         };
         card.addEventListener('submit', (e)=>{
             e.preventDefault();
             const secret = input ? input.value : 'yes';
             if (input) input.value = '';
-            answer({
-                type: 'prompt_answer',
-                key: p.key,
-                secret
-            });
+            answer(secret);
         });
-        deny.addEventListener('click', ()=>answer({
-                type: 'prompt_deny',
-                key: p.key
-            }));
+        deny.addEventListener('click', ()=>answer(null));
         return card;
     }
-    onPromptError(msg) {
+    onAskError(msg) {
         const card = this.container.querySelector(`.bt-prompt-card[data-perm-key="${CSS.escape(msg.key || '')}"]`);
         if (!card) return;
         card.classList.remove('bt-perm-answered');
@@ -2515,13 +2508,29 @@ class BonitoChat {
             case 'summary':
                 {
                     div.className = 'bt-summary-msg';
+                    div.dataset.status = msg.status || 'completed';
+                    div.toggleAttribute('data-empty', !!msg.empty);
+                    const details = document.createElement('details');
+                    details.className = 'bt-summary-details';
+                    const head = document.createElement('summary');
+                    head.className = 'bt-summary-head';
+                    head.textContent = summaryHead(msg.status);
+                    head.addEventListener('click', (e)=>{
+                        if (div.hasAttribute('data-empty')) e.preventDefault();
+                    });
                     const inner = document.createElement('div');
                     inner.className = 'bt-summary-body';
-                    if (msg.streaming && !msg.html) {
-                        inner.textContent = 'Session continued — summary loading…';
-                    } else {
-                        inner.innerHTML = msg.html || '';
-                    }
+                    inner.innerHTML = msg.html || '';
+                    details.append(head, inner);
+                    div.appendChild(details);
+                    break;
+                }
+            case 'note':
+                {
+                    div.className = 'bt-summary-msg bt-summary-note';
+                    const inner = document.createElement('div');
+                    inner.className = 'bt-summary-body';
+                    inner.innerHTML = msg.html || '';
                     div.appendChild(inner);
                     break;
                 }
@@ -2547,19 +2556,15 @@ class BonitoChat {
             if (node) node.dataset.queueLabel = it.label || queueLabel(it.pos);
         }
     }
-    onSummaryFinal(msg) {
+    onSummaryUpdate(msg) {
         const node = msg.id ? this.nodeById.get(msg.id) : null;
-        if (node) {
-            const body = node.querySelector('.bt-summary-body');
-            if (body) {
-                body.innerHTML = msg.html || '';
-                return;
-            }
-        }
-        if (!this.atTail()) return;
-        const nodes = this.container.querySelectorAll('.bt-summary-msg .bt-summary-body');
-        const tgt = nodes[nodes.length - 1];
-        if (tgt) tgt.innerHTML = msg.html || '';
+        if (!node) return;
+        node.dataset.status = msg.status || 'completed';
+        node.toggleAttribute('data-empty', !!msg.empty);
+        const head = node.querySelector('.bt-summary-head');
+        if (head) head.textContent = summaryHead(msg.status);
+        const body = node.querySelector('.bt-summary-body');
+        if (body) body.innerHTML = msg.html || '';
     }
     thoughtHTML(msg) {
         const summary = msg.summary || 'Show thinking';
@@ -3306,6 +3311,10 @@ class BonitoChat {
         this.textInput.addEventListener('paste', this.onPaste);
         this.onDragOver = (e)=>{
             if (!this.dragHasFiles(e)) return;
+            if (e.defaultPrevented) {
+                this.app.classList.remove('bt-drag-over');
+                return;
+            }
             e.preventDefault();
             this.app.classList.add('bt-drag-over');
         };
@@ -3314,8 +3323,9 @@ class BonitoChat {
             this.app.classList.remove('bt-drag-over');
         };
         this.onDrop = (e)=>{
-            e.preventDefault();
             this.app.classList.remove('bt-drag-over');
+            if (e.defaultPrevented) return;
+            e.preventDefault();
             const files = e.dataTransfer?.files;
             if (!files) return;
             for (const f of files)this.attachAdd(f, `dropped-${Date.now()}`);
@@ -3542,10 +3552,22 @@ class BonitoChat {
             const t = e.target;
             const field = t && t.closest && t.closest('input, textarea, select');
             if (t && (t.isContentEditable || field && field !== this.textInput || t.closest && t.closest('.monaco-editor'))) return;
+            if (t && t.closest && t.closest('.bt-embed')) {
+                this.escapeForApp = e;
+                return;
+            }
+            e.preventDefault();
+            this.cancel();
+        };
+        this.onEscapeAfterApp = (e)=>{
+            if (e !== this.escapeForApp) return;
+            this.escapeForApp = null;
+            if (e.defaultPrevented) return;
             e.preventDefault();
             this.cancel();
         };
         document.addEventListener('keydown', this.onEscapeKey, true);
+        window.addEventListener('keydown', this.onEscapeAfterApp);
     }
     cancel(force = false) {
         this.comm.notify({

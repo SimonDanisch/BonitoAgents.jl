@@ -1,11 +1,10 @@
-messaging_owner(state, p) = isempty(p.owner) ? default_owner(state.auth) : p.owner
 
 function peer_messaging_allowed(state, source_id, target_id)
     source = get(state.projects[], source_id, nothing)
     target = get(state.projects[], target_id, nothing)
     return source !== nothing && target !== nothing && source.id != target.id &&
         source.chat_messaging && target.chat_messaging && !source.dismissed && !target.dismissed &&
-        messaging_owner(state, source) == messaging_owner(state, target)
+        chat_owner(state, source) == chat_owner(state, target)
 end
 
 """
@@ -65,7 +64,7 @@ end
 function send_peer_message!(state, caller, args)
     source = messaging_source(state, caller)
     target = get(state.projects[], String(get(args, "project_id", "")), nothing)
-    (target === nothing || messaging_owner(state, source) != messaging_owner(state, target)) &&
+    (target === nothing || chat_owner(state, source) != chat_owner(state, target)) &&
         error("Target chat is not available for messaging")
     target.id == source.id && error("Choose another chat")
     target.chat_messaging || error("Chat messaging is off for the receiving chat. Enable it in that chat's ⋯ menu first.")

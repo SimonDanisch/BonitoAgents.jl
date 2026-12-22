@@ -287,7 +287,7 @@ function hello(w::Worker)
         # sends a request only to a worker that lists it, so an older one is
         # skipped instead of waited on (it ignores an unknown request unanswered).
         "capabilities"  => ["kill_processes", "watch_file", "watch_file_end", "managed_process", "sync_paths",
-                            "password_prompts", "replay_tail"],
+                            "password_prompts", "replay_tail", "rule_files"],
     )
 end
 
@@ -470,6 +470,8 @@ function dispatch_command(w::Worker, ws, cmd::AbstractDict)
     t = get(cmd, "type", "")
     if t == "list_dir"
         @async handle_list_dir(ws, cmd)
+    elseif t == "rule_files"
+        @async handle_rule_files(ws, cmd)
     elseif t == "make_dir"
         @async handle_make_dir(ws, cmd)
     elseif t == "ensure_dir"

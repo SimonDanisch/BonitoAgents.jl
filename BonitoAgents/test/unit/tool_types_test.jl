@@ -125,7 +125,7 @@ end
     # edit is the one tool that never needs to wait, because its diff comes
     # from the call's own input.
     m = gt("edit", "Edit", "edit a.jl")           # no content blocks at all
-    @test isempty(BT.tool_content_for_render(m, ""))
+    @test isempty(BT.tool_content_for_render(m, nothing))
     @test BT.renders_from_input(m) === false      # nothing to draw yet
     BT.apply_input!(m, Dict{String,Any}("file_path" => "a.jl",
                                         "old_string" => "x", "new_string" => "x\ny"))

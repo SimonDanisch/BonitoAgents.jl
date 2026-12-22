@@ -185,7 +185,8 @@ jsonable(x) = string(x)
 # and `app_load` how an admin's chat loads an app package (plugins.jl).
 const DEV_OPS          = (:inspect, :logs, :memory, :control, :timings, :console, :wait_input,
                           :remote_eval, :remote_workers, :sync_folder, :sync_folder_v2, :share,
-                          :app_tools, :app_call, :app_load, :managed_process, :chat_messaging)
+                          :app_tools, :app_call, :app_load, :managed_process, :chat_messaging,
+                          :history, :rules)
 const DEV_SECTIONS     = (:overview, :workers, :worker, :projects, :chats, :evals, :settings, :tabs)
 const DEV_CONTROL_OPS  = (:open_chat, :send_message, :restart_chat, :close_chat,
                           :rescan_worker, :continue_project, :set_title)
@@ -340,6 +341,8 @@ function project_report(p::ProjectInfo)
         "dev_mode"          => p.dev_mode,
         "remote_eval"       => p.remote_eval,
         "chat_messaging"    => p.chat_messaging,
+        "history_search"    => p.history_search,
+        "history_private"   => p.history_private,
         # The app this chat belongs to (apps.jl), "" for an ordinary chat.
         "app"               => p.app,
         "app_key"           => p.app_key,
@@ -471,11 +474,10 @@ end
 function dev_section(state::ServerState, ::Val{:settings}, ::String)
     return Dict{String,Any}(
         "default_session_config" => jsonable(state.default_session_config[]),
-        "config_options_known"   => length(state.last_config_options[]),
+        "config_options_known"   => Dict(k => length(v) for (k, v) in state.last_config_options[]),
         "heartbeat_interval"     => state.heartbeat_interval,
         "heartbeat_deadline"     => state.heartbeat_deadline,
-        "agents_md"              => isfile(agents_md_file(state)) ?
-            filesize(agents_md_file(state)) : nothing,
+        "server_rules_chars"     => length(rule_doc(state.db, "server")),
     )
 end
 

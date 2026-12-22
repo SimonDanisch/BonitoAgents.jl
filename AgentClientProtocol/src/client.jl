@@ -378,6 +378,7 @@ The turns open right now (see `open_turns(::Connection)`): empty when the agent
 is not working.
 """
 open_turns(client::Client) = open_turns(client.conn)
+all_turns(client::Client) = all_turns(client.conn)
 
 # Whether the client's connection can still carry a prompt. Not whether the
 # agent is working (`open_turns`): whether it is reachable.
@@ -386,16 +387,18 @@ Base.isopen(client::Client) = isopen(client.conn)
 """
     cancel!(client) -> Vector{Turn}
 
-Ask the agent to stop: a `session/cancel`, which reaches every open turn, ours
-and the agent's own. Returns those turns; each is over when the agent says so,
-like any turn (`wait`, `wait_over`). Nothing open, nothing sent: the empty list.
+Ask the agent to stop: a `session/cancel`, which reaches every turn it still has
+to end (`all_turns`): ours, the agent's own, and a prompt whose answer it holds
+for a background subagent, which claude-agent-acp then answers as cancelled.
+Returns those turns; each is over when the agent says so, like any turn (`wait`,
+`wait_over`). Nothing to end, nothing sent: the empty list.
 
 The frames the agent already sent are still delivered. Stamps `cancel_at` on
 the first cancel since the last request.
 """
 function cancel!(client::Client)
     conn = client.conn
-    turns = open_turns(conn)
+    turns = all_turns(conn)
     isempty(turns) && return turns
     (@atomic conn.cancel_at) > 0 || (@atomic conn.cancel_at = time())
     send_notification(conn, "session/cancel",

@@ -185,7 +185,7 @@ try
         @test a.message.status == "completed"
         rc = BT.result_content(a, Any[ACP.TextContent("run r1 started")])
         @test rc isa AbstractVector && occursin("tick", only(rc).text)
-        @test isfile(BT.run_content_file(model.chat_dir, "toolu_A"))
+        @test BT.tool_body(model.history, "toolu_A"; part = "run") !== nothing
         @test occursin("r1 · ✗ failed after 3s — Some tests did not pass: 3 passed, 1 failed",
                        BT.eval_env_summary(a))
         @test occursin("tick", a.stream_text[])

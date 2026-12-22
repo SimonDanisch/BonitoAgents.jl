@@ -92,7 +92,7 @@ function reset_dialback_or_warn(reset!::Function, what::AbstractString)
 end
 
 export TestServer, dev_server, add_worker!, drop_worker_connection!,
-       text, user, thought, edit, bash, todo, usage, commands, delay, tool, tool_update,
+       text, user, compaction, thought, edit, bash, todo, usage, commands, delay, tool, tool_update,
        kimi_tool, codex_mcp_tool, codex_shell, codex_image, REPLAY_FN,
        post_turn,
        sub_text, sub_tool,
@@ -113,6 +113,14 @@ text(s::AbstractString)                 = Dict("type" => "text",    "text"  => S
 # A replayed USER turn — only meaningful inside a `REPLAY_FN` script (the
 # session/load history the mock re-streams); prompts never produce user events.
 user(s::AbstractString)                 = Dict("type" => "user",    "text"  => String(s))
+# A context compaction, as claude-agent-acp reports it: live (a turn's events,
+# or `post_turn` for one the adapter starts on an idle session) send
+# `status = "in_progress"` first and the end with the same `id`; a replay sends
+# the completed one only.
+compaction(summary::AbstractString = ""; id::AbstractString = "compaction-1",
+           status::AbstractString = "completed", error::AbstractString = "") =
+    Dict("type" => "compaction", "id" => String(id), "status" => String(status),
+         "summary" => String(summary), "error" => String(error))
 
 """
     post_turn(events; delay_ms = 300) -> Dict
@@ -564,6 +572,33 @@ button gains its dead/pulse class (`.bt-header-restart-dead`). Clicking it runs
 crash()                              = Dict("type" => "crash")
 
 end_turn(; stopReason = "end_turn")  = Dict("type" => "end", "stopReason" => String(stopReason))
+
+"""
+    ask_permission(question, options) -> Dict
+
+Agent event: the agent asks for permission (`session/request_permission`, as
+claude-agent-acp does for a tool or a plan), with `options` as
+`(optionId, name, kind)` tuples. The turn waits for the answer and then says it:
+`Answer: {"outcome":{"outcome":"selected","optionId":…}}`.
+"""
+ask_permission(question::AbstractString, options) = Dict("type" => "ask",
+    "method" => "session/request_permission",
+    "params" => Dict("toolCall" => Dict("toolCallId" => "ask-perm", "title" => String(question)),
+        "options" => [Dict("optionId" => id, "name" => name, "kind" => kind) for (id, name, kind) in options]))
+
+"""
+    ask_question(message, choices) -> Dict
+
+Agent event: AskUserQuestion as claude-agent-acp sends it, a form elicitation
+(`elicitation/create`) with one single-select question over `choices`. The turn
+waits for the answer and then says it: `Answer: {"action":"accept","content":…}`.
+"""
+ask_question(message::AbstractString, choices) = Dict("type" => "ask",
+    "method" => "elicitation/create",
+    "params" => Dict("mode" => "form", "message" => String(message),
+        "requestedSchema" => Dict("type" => "object", "properties" => Dict(
+            "question_0" => Dict("type" => "string", "title" => String(message),
+                "oneOf" => [Dict("const" => c, "title" => c) for c in choices])))))
 
 # Normalise whatever the agent function returned into a Vector{Dict}. The
 # convention is "missing `end` event = auto-append end_turn".

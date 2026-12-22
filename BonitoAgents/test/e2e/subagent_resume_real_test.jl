@@ -67,7 +67,7 @@
             # AgentClientProtocol/test/fixtures/claude_bg_subagent_hold_wire.jsonl was made.
             capture = get(ENV, "BT_CAPTURE_WIRE", "")
             if !isempty(capture) && !isempty(pid)
-                cp(joinpath(server.h.state_dir, "chats", pid, "acp.jsonl"), capture; force = true)
+                open(io -> BT.write_frames(io, BT.ChatHistory(server.h.state.db, pid)), capture, "w")
             end
             close(server)
             rm(joinpath(homedir(), ".claude", "projects", BT.AgentProviders.claude_project_key(cwd));

@@ -111,9 +111,10 @@ txt(r) = r["content"][1]["text"]
         t = only([x for x in M.available_tools() if x.name == "bt_wait"])
         @test "seconds" in t.input_schema["required"]
         @test haskey(t.input_schema["properties"], "until")
-        # The description has to say it BLOCKS — that is the whole reason to
-        # reach for it over a background sleeper.
-        @test occursin("blocks", lowercase(t.description))
-        @test occursin("notification", lowercase(t.description))
+        # The tool list has to say it BLOCKS, which is the whole reason to reach
+        # for it over a background sleeper; its manual says why sleepers fail.
+        @test occursin("block", lowercase(M.tool_description(t)))
+        @test t.always_load
+        @test occursin("notification", lowercase(t.details))
     end
 end

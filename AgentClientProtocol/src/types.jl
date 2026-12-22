@@ -64,16 +64,44 @@ abstract type SessionUpdate end
 
 
 
+# A piece of a message. `message_id` is which message it belongs to: two user
+# messages in a row (a compaction summary and the next prompt, two queued
+# prompts) are otherwise indistinguishable from one message in two pieces.
+# claude-agent-acp sends it live and on replay; "" when the agent sends none.
 struct AgentMessageChunk <: SessionUpdate
     content::ContentBlock
+    message_id::String
 end
 
 struct UserMessageChunk <: SessionUpdate
     content::ContentBlock
+    message_id::String
 end
 
 struct AgentThoughtChunk <: SessionUpdate
     content::ContentBlock
+    message_id::String
+end
+
+const MessageChunk = Union{AgentMessageChunk,UserMessageChunk,AgentThoughtChunk}
+(::Type{T})(content::ContentBlock) where {T<:MessageChunk} = T(content, "")
+
+# A context compaction, as claude-agent-acp reports it to a client with the
+# `session.compaction` capability (`session_capability`): `in_progress`, then
+# one terminal status (`completed` / `failed` / `cancelled`). A completed one
+# carries the summary that replaced the history before it; a replayed one
+# arrives completed only. The summary can also stream in pieces first
+# (`CompactionSummaryChunk`).
+struct CompactionUpdateNotif <: SessionUpdate
+    compaction_id::String
+    status::String
+    summary::String
+    error::String
+end
+
+struct CompactionSummaryChunk <: SessionUpdate
+    compaction_id::String
+    text::String
 end
 
 struct PlanEntry
@@ -146,8 +174,12 @@ struct NoticeNotif <: SessionUpdate
     description::String
 end
 
-# The `session` client capability: `notice` updates are shown (`NoticeNotif`).
-session_capability() = Dict{String,Any}("notices" => Dict{String,Any}())
+# The `session` client capability: `notice` updates are shown (`NoticeNotif`),
+# and a context compaction comes as `compaction_update`s with its summary
+# (`CompactionUpdateNotif`). Without `compaction`, claude-agent-acp reports a
+# compaction as a `compact` tool call and replays its summary as user text.
+session_capability() = Dict{String,Any}("notices" => Dict{String,Any}(),
+                                        "compaction" => Dict{String,Any}())
 
 # The version-1 AIR envelope (`_meta.jetbrains.air`) a frame carries, or nothing.
 function air_meta(params::AbstractDict)
@@ -265,6 +297,8 @@ is_agent_work(::AgentThoughtChunk) = true
 is_agent_work(::PlanUpdate) = true
 is_agent_work(u::ToolCallNotif) = u.tool_name != CONTEXT_COMPACTION_TOOL
 is_agent_work(u::ToolCallUpdateNotif) = u.tool_name != CONTEXT_COMPACTION_TOOL && !tool_is_terminal(u)
+# The same housekeeping, reported to a client with `session.compaction`.
+is_agent_work(::Union{CompactionUpdateNotif,CompactionSummaryChunk}) = false
 is_agent_work(::SubagentUpdate) = true
 
 # ── Autonomous cycles ────────────────────────────────────────────────────────
@@ -509,15 +543,28 @@ end
 
 _opt_desc(x) = x isa AbstractString && !isempty(x) ? String(x) : nothing
 
-function parse_config_option(d::AbstractDict)::ConfigOption
-    choices = ConfigOptionChoice[]
-    for c in get(d, "options", [])
+# A select's choices, listed flat or in groups (`SessionConfigSelectGroup`,
+# `{group, name, options}`): codex-acp groups its modes as "Sandbox Modes" and
+# "Permission Profiles" once a Codex permission profile exists. Read as flat
+# choices only, a group became one choice with an empty value, and every mode
+# (Full access too) was missing from the list.
+function add_choices!(choices::Vector{ConfigOptionChoice}, raw)
+    for c in raw
         c isa AbstractDict || continue
-        push!(choices, ConfigOptionChoice(
-            String(get(c, "value", "")),
-            String(get(c, "name", "")),
-            _opt_desc(get(c, "description", nothing))))
+        if haskey(c, "group")
+            add_choices!(choices, get(c, "options", []))
+        else
+            push!(choices, ConfigOptionChoice(
+                String(get(c, "value", "")),
+                String(get(c, "name", "")),
+                _opt_desc(get(c, "description", nothing))))
+        end
     end
+    return choices
+end
+
+function parse_config_option(d::AbstractDict)::ConfigOption
+    choices = add_choices!(ConfigOptionChoice[], get(d, "options", []))
     return ConfigOption(
         String(get(d, "id", "")),
         String(get(d, "name", "")),
@@ -605,6 +652,15 @@ function parse_content_block(d::AbstractDict)::ContentBlock
     # default: text
     return TextContent(get(d, "text", ""))
 end
+
+# A chunk's `messageId`, or "" for an agent that sends none.
+message_id(params::AbstractDict) = String(something(get(params, "messageId", nothing), ""))
+
+# The text of a list of content blocks (a compaction's summary), non-text blocks
+# left out.
+content_text(blocks::AbstractVector) =
+    join(c.text for c in (parse_content_block(b) for b in blocks if b isa AbstractDict)
+         if c isa TextContent)
 
 function parse_tool_content_item(d::AbstractDict)
     t = get(d, "type", "")
@@ -906,9 +962,17 @@ end
 function parse_session_update_kind(params::AbstractDict)::SessionUpdate
     kind = get(params, "sessionUpdate", "")
     if kind == "agent_message_chunk"
-        return AgentMessageChunk(parse_content_block(get(params, "content", Dict())))
+        return AgentMessageChunk(parse_content_block(get(params, "content", Dict())), message_id(params))
     elseif kind == "user_message_chunk"
-        return UserMessageChunk(parse_content_block(get(params, "content", Dict())))
+        return UserMessageChunk(parse_content_block(get(params, "content", Dict())), message_id(params))
+    elseif kind == "compaction_update"
+        return CompactionUpdateNotif(String(get(params, "compactionId", "")),
+                                     String(get(params, "status", "")),
+                                     content_text(get(params, "summary", Any[])),
+                                     String(something(get(params, "error", nothing), "")))
+    elseif kind == "compaction_summary_chunk"
+        return CompactionSummaryChunk(String(get(params, "compactionId", "")),
+                                      content_text(Any[get(params, "content", Dict())]))
     elseif kind == "session_info_update"
         record = session_notice_record(params)
         return record === nothing ? UnknownUpdate(kind, params) : SessionNoticeNotif(record)
@@ -918,7 +982,7 @@ function parse_session_update_kind(params::AbstractDict)::SessionUpdate
         return NoticeNotif(String(get(params, "severity", "info")), String(title),
                            String(get(params, "description", "")))
     elseif kind == "agent_thought_chunk"
-        return AgentThoughtChunk(parse_content_block(get(params, "content", Dict())))
+        return AgentThoughtChunk(parse_content_block(get(params, "content", Dict())), message_id(params))
     elseif kind == "plan"
         entries = [PlanEntry(get(e, "content", ""), get(e, "priority", "medium"), get(e, "status", "pending"))
                    for e in get(params, "entries", [])]

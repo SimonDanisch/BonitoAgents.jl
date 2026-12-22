@@ -402,8 +402,17 @@ export async function mountCode(el, lib) {
 // "Tools:" group (alphabetical), keyed `tool:<name>` from the wire `tool`
 // field (the ACP tool name, threaded through by tool_header_dict).
 const TYPE_LABELS = { user: 'User', agent: 'Agent', thought: 'Thoughts',
-                      plan: 'Todos', summary: 'Summaries' };
-const TYPE_ORDER  = ['user', 'agent', 'thought', 'plan', 'summary'];
+                      plan: 'Todos', summary: 'Summaries', note: 'Notes' };
+const TYPE_ORDER  = ['user', 'agent', 'thought', 'plan', 'summary', 'note'];
+// The line a compaction shows, by its status (`summary_update` changes it
+// while the compaction runs).
+const SUMMARY_HEADS = {
+    in_progress: 'Compacting the conversation…',
+    completed:   'Earlier conversation summarized',
+    failed:      'Compaction failed',
+    cancelled:   'Compaction cancelled',
+};
+const summaryHead = (status) => SUMMARY_HEADS[status] || SUMMARY_HEADS.completed;
 const filterKey = (msg) =>
     msg.type === 'tool' ? 'tool:' + (msg.tool || 'other') : msg.type;
 // Filter keys that start HIDDEN: their checkbox appears unchecked when the
@@ -473,8 +482,8 @@ class BonitoChat {
             before: this.rowsEnd, chunk: 40, window: 160, start: 'bottom', count: 0,
         }, {
             // Every msgs.request carries the block's epoch and the server
-            // echoes it on msgs.range: a reply for a block that is gone (or
-            // for history the server SPLICED since, msgs.reload) is dropped.
+            // echoes it on msgs.range: a reply for a block that is gone is
+            // dropped.
             request: (msg) => this.comm.notify({ type: 'msgs.request', ...msg }),
             makeRow: (idx, data) => this.makeRow(idx, data),
             adopt: (nodes) => this.adoptRows(nodes),
@@ -1162,6 +1171,7 @@ class BonitoChat {
         }
         if (this.onEscapeKey) {
             document.removeEventListener('keydown', this.onEscapeKey, true);
+            window.removeEventListener('keydown', this.onEscapeAfterApp);
         }
         if (this.app) {
             this.onDragOver  && this.app.removeEventListener('dragover',  this.onDragOver);
@@ -1215,7 +1225,6 @@ class BonitoChat {
                 this.setCancelling(msg.stopping);
                 return;
             case 'msgs.count':   return this.applyCount(msg.n);
-            case 'msgs.reload':  return this.onMsgsReload(msg.n);
             case 'turn_begin':   this.turnSeq = msg.seq; return;
             case 'commands':     this.slashCommands = msg.items || []; return;
             case 'lens.vocab':   this.lensVocab = msg.keys || []; return;
@@ -1239,12 +1248,8 @@ class BonitoChat {
             case 'agent_final':  return this.onAgentFinal(msg);
             case 'thinking':     return this.onThinking(msg);
             case 'thinking_tokens': return this.onThinkingTokens(msg.tokens);
-            case 'permission':      return this.onPermission(msg);
-            case 'permission_done': return this.onPermissionDone(msg);
-            case 'question':        return this.onQuestion(msg);
-            case 'question_done':   return this.onPermissionDone(msg);
-            case 'prompts':         return this.onPrompts(msg);
-            case 'prompt_error':    return this.onPromptError(msg);
+            case 'asks':            return this.onAsks(msg);
+            case 'ask_error':       return this.onAskError(msg);
             case 'thought_final':return this.onThoughtFinal(msg);
             case 'thought.body': return this.onThoughtBody(msg);
             case 'tool_update':  return this.onToolUpdate(msg);
@@ -1254,7 +1259,7 @@ class BonitoChat {
             case 'user_chunk':   return this.appendUserChunk(msg.text);
             case 'user_unqueue': return this.unqueueUser(msg);
             case 'user_requeue': return this.requeueUser(msg);
-            case 'summary_final':return this.onSummaryFinal(msg);
+            case 'summary_update':return this.onSummaryUpdate(msg);
             case 'attach_error':
                 return this.showAttachError(msg.error || 'Attachment failed');
             // (formerly `send_ack` — JS now clears the input widget
@@ -1265,6 +1270,7 @@ class BonitoChat {
             case 'tool':
             case 'plan':
             case 'summary':
+            case 'note':
                 return this.appendNewMessage(msg);
         }
     }
@@ -1303,7 +1309,7 @@ class BonitoChat {
     // more at the end: fetched when the block reaches the end. A count that
     // SHRANK means the indices moved: start over.
     applyCount(n) {
-        if (n < this.block.count) { this.onMsgsReload(n); return; }
+        if (n < this.block.count) { this.startOver(n); return; }
         this.block.count = n;
         if (n === 0) { this.markReady(); this.updateRail(); return; }
         if (this.block.blockEmpty()) {
@@ -1313,12 +1319,9 @@ class BonitoChat {
         this.ensureWindow();
     }
 
-    // Full re-sync: the server SPLICED or rebuilt the history (a resumed
-    // session's reconcile inserted messages mid-store), so every index the
-    // block holds is invalid. Start over from the tail, pinned to the bottom:
-    // the newest messages are what a sync is for. A lens's matches are
-    // indices too, so its query runs again.
-    onMsgsReload(n) {
+    // Every index the block holds is invalid: start over from the tail, pinned
+    // to the bottom. A lens's matches are indices too, so its query runs again.
+    startOver(n) {
         this.block.count = n;
         this.block.seq = null;
         if (this.lensActive) this.runLens(this.lensQuery);
@@ -2101,7 +2104,7 @@ class BonitoChat {
             node.__btFinal = true;
             return;
         }
-        // Id mismatch: mirror `onSummaryFinal`'s DOM fallback so the
+        // Id mismatch: fall back to the DOM so the
         // authoritative final isn't silently dropped. Prefer a precise by-id
         // lookup (agent nodes carry `data-msg-id`); fall back to the last
         // agent bubble in the DOM, but only when the block ends at the newest
@@ -2176,18 +2179,49 @@ class BonitoChat {
         if (this.thinkingCountEl) this.thinkingCountEl.textContent = '';
     }
 
-    // ── Permission / question cards ──────────────────────────────────────
-    // A `session/request_permission` (AskUserQuestion, plan approval, …)
-    // renders as an interactive card with one button per option. The card is
-    // PLAIN scroll content (like the busy/thinking indicators, inserted
-    // after the rows, never one of them): it lives exactly under the last message for the lifetime
-    // of the request and is dropped via `permission_done` once the answer
-    // (from ANY tab, or the server-side timeout) resolves the RPC.
-    onPermission(msg) {
-        if (!msg.key || !Array.isArray(msg.options)) return;
-        // Re-emit / remount safety: one card per key.
-        if (this.container.querySelector(
-                `.bt-permission-card[data-perm-key="${CSS.escape(msg.key)}"]`)) return;
+    // ── The chat's open questions ────────────────────────────────────────
+    // What the agent asks (a permission, an AskUserQuestion form), password
+    // prompts (bt_sudo, bt_ssh) and app loads (bt_load_app): every open one
+    // comes with each change and on init (`asks`), and the page keeps exactly
+    // those cards, so a view opened after the question was asked has it too.
+    // A card is PLAIN scroll content (like the busy/thinking indicators,
+    // inserted after the rows, never one of them): it lives under the last
+    // message until its answer (from ANY tab, or the server-side timeout)
+    // closes it. One answered here keeps its chosen state for a beat.
+    onAsks(msg) {
+        const open = new Map((msg.asks || []).map(a => [a.key, a]));
+        for (const card of this.container.querySelectorAll('.bt-permission-card')) {
+            if (open.has(card.dataset.permKey)) continue;
+            if (!card.classList.contains('bt-perm-answered')) card.remove();
+            else if (!card.dataset.leaving) {
+                card.dataset.leaving = '1';
+                setTimeout(() => card.remove(), 1500);
+            }
+        }
+        for (const a of open.values()) {
+            if (this.container.querySelector(
+                    `.bt-permission-card[data-perm-key="${CSS.escape(a.key)}"]`)) continue;
+            this.container.insertBefore(this.askCard(a), this.busyEl || null);
+        }
+        if (open.size && this.followMode) this.queueScrollToBottom();
+    }
+
+    askCard(a) {
+        switch (a.kind) {
+            case 'permission': return this.permissionCard(a);
+            case 'question':   return this.questionCard(a);
+            case 'sudo': case 'secret': case 'confirm': case 'app_load':
+                return this.promptCard(a);
+            default: throw new Error(`unknown question card kind: ${a.kind}`);
+        }
+    }
+
+    answerAsk(key, answer) {
+        this.comm.notify({ type: 'ask_answer', key, answer });
+    }
+
+    // A `session/request_permission`: one button per option.
+    permissionCard(msg) {
         const card = document.createElement('div');
         card.className = 'bt-permission-card';
         card.dataset.permKey = msg.key;
@@ -2208,28 +2242,12 @@ class BonitoChat {
                 card.classList.add('bt-perm-answered');
                 btn.classList.add('bt-perm-chosen');
                 row.querySelectorAll('button').forEach(b => b.disabled = true);
-                this.comm.notify({ type: 'permission_answer',
-                                   key: msg.key, optionId: opt.optionId });
+                this.answerAsk(msg.key, opt.optionId);
             });
             row.appendChild(btn);
         }
         card.append(q, row);
-        // Under the last message: before the busy indicator (which follows
-        // the rows).
-        this.container.insertBefore(card, this.busyEl || null);
-        if (this.followMode) this.queueScrollToBottom();
-    }
-
-    onPermissionDone(msg) {
-        const card = this.container.querySelector(
-            `.bt-permission-card[data-perm-key="${CSS.escape(msg.key || '')}"]`);
-        if (!card) return;
-        if (card.classList.contains('bt-perm-answered')) {
-            // Leave the chosen state visible for a beat, then clear.
-            setTimeout(() => card.remove(), 1500);
-        } else {
-            card.remove();   // answered elsewhere (other tab / timeout)
-        }
+        return card;
     }
 
     // ── Question forms (AskUserQuestion via ACP form elicitation) ────────
@@ -2239,10 +2257,7 @@ class BonitoChat {
     // submits on option click; everything else collects picks and submits
     // through the Answer button. Skip = decline ("the user skipped", the
     // agent continues on its own).
-    onQuestion(msg) {
-        if (!msg.key || !Array.isArray(msg.fields)) return;
-        if (this.container.querySelector(
-                `.bt-permission-card[data-perm-key="${CSS.escape(msg.key)}"]`)) return;
+    questionCard(msg) {
         const card = document.createElement('div');
         // Keep `bt-permission-card` for the dedup selector + shared chrome; add
         // `bt-question-card` so a question reads distinctly from a permission ask.
@@ -2278,13 +2293,13 @@ class BonitoChat {
                 if (inp.value.trim() !== '') content[inp.dataset.fieldKey] = inp.value;
             }
             card.querySelectorAll('button, input').forEach(el => el.disabled = true);
-            this.comm.notify({ type: 'question_answer', key: msg.key, content });
+            this.answerAsk(msg.key, content);
         };
         const skip = () => {
             if (card.classList.contains('bt-perm-answered')) return;
             card.classList.add('bt-perm-answered');
             card.querySelectorAll('button, input').forEach(el => el.disabled = true);
-            this.comm.notify({ type: 'question_skip', key: msg.key });
+            this.answerAsk(msg.key, null);
         };
 
         for (const f of selects) {
@@ -2355,29 +2370,13 @@ class BonitoChat {
         skipBtn.addEventListener('click', skip);
         actions.appendChild(skipBtn);
         card.appendChild(actions);
-
-        this.container.insertBefore(card, this.busyEl || null);
-        if (this.followMode) this.queueScrollToBottom();
+        return card;
     }
 
-    // ── Password prompts (bt_sudo, bt_ssh) and app loads (bt_load_app) ───
-    // Every open question comes with each change, and on init: the page keeps
-    // exactly those cards. The field is emptied as soon as its answer is sent;
-    // nothing on this page keeps a password. An app load asks no password, only
-    // whether the server may load the package.
-    onPrompts(msg) {
-        const open = new Map((msg.prompts || []).map(p => [p.key, p]));
-        for (const card of this.container.querySelectorAll('.bt-prompt-card')) {
-            if (!open.has(card.dataset.permKey)) card.remove();
-        }
-        for (const p of open.values()) {
-            if (this.container.querySelector(
-                    `.bt-prompt-card[data-perm-key="${CSS.escape(p.key)}"]`)) continue;
-            this.container.insertBefore(this.promptCard(p), this.busyEl || null);
-        }
-        if (open.size && this.followMode) this.queueScrollToBottom();
-    }
-
+    // A password prompt (bt_sudo, bt_ssh) or an app load (bt_load_app). The
+    // field is emptied as soon as its answer is sent; nothing on this page
+    // keeps a password. An app load asks no password, only whether the server
+    // may load the package.
     promptCard(p) {
         const el = (tag, cls, text) => {
             const e = document.createElement(tag);
@@ -2416,25 +2415,25 @@ class BonitoChat {
         send.type = 'submit';
         actions.append(deny, send);
         card.append(error, actions);
-        const answer = (wire) => {
+        const answer = (secret) => {
             if (card.classList.contains('bt-perm-answered')) return;
             card.classList.add('bt-perm-answered');
             error.hidden = true;
             card.querySelectorAll('button, input').forEach(b => b.disabled = true);
-            this.comm.notify(wire);
+            this.answerAsk(p.key, secret);
         };
         card.addEventListener('submit', (e) => {
             e.preventDefault();
             const secret = input ? input.value : 'yes';
             if (input) input.value = '';
-            answer({ type: 'prompt_answer', key: p.key, secret });
+            answer(secret);
         });
-        deny.addEventListener('click', () => answer({ type: 'prompt_deny', key: p.key }));
+        deny.addEventListener('click', () => answer(null));
         return card;
     }
 
     // The answer didn't reach the job: say why and let the user try again.
-    onPromptError(msg) {
+    onAskError(msg) {
         const card = this.container.querySelector(
             `.bt-prompt-card[data-perm-key="${CSS.escape(msg.key || '')}"]`);
         if (!card) return;
@@ -3145,18 +3144,36 @@ class BonitoChat {
                 break;
             }
             case 'summary': {
-                // Centered separator block for a `/compact` summary — NOT a
-                // user/agent bubble. Streaming case shows a tiny placeholder
-                // until `summary_final` lands; the persisted-replay case ships
-                // the html directly in `msg.html`.
+                // A context compaction: a centered separator line, NOT a
+                // user/agent bubble. The line says how the compaction went;
+                // the summary is long and rarely read, so it sits collapsed
+                // under it and opens on a click.
                 div.className = 'bt-summary-msg';
+                div.dataset.status = msg.status || 'completed';
+                div.toggleAttribute('data-empty', !!msg.empty);
+                const details = document.createElement('details');
+                details.className = 'bt-summary-details';
+                const head = document.createElement('summary');
+                head.className = 'bt-summary-head';
+                head.textContent = summaryHead(msg.status);
+                // Nothing to open without a summary (Codex sends none).
+                head.addEventListener('click', (e) => {
+                    if (div.hasAttribute('data-empty')) e.preventDefault();
+                });
                 const inner = document.createElement('div');
                 inner.className = 'bt-summary-body';
-                if (msg.streaming && !msg.html) {
-                    inner.textContent = 'Session continued — summary loading…';
-                } else {
-                    inner.innerHTML = msg.html || '';
-                }
+                inner.innerHTML = msg.html || '';
+                details.append(head, inner);
+                div.appendChild(details);
+                break;
+            }
+            case 'note': {
+                // A short note from BonitoAgents itself ("Added 3 messages
+                // from work …"): the same separator, always readable.
+                div.className = 'bt-summary-msg bt-summary-note';
+                const inner = document.createElement('div');
+                inner.className = 'bt-summary-body';
+                inner.innerHTML = msg.html || '';
                 div.appendChild(inner);
                 break;
             }
@@ -3198,22 +3215,19 @@ class BonitoChat {
         }
     }
 
-    onSummaryFinal(msg) {
+    onSummaryUpdate(msg) {
         // By id through the node cache — a DOM-only lookup missed summaries
         // the virtual scroll currently holds detached, leaving the cached
-        // node on "summary loading…" forever.
+        // node on its first state forever. A row the block doesn't hold
+        // arrives in its current state when the reader gets there.
         const node = msg.id ? this.nodeById.get(msg.id) : null;
-        if (node) {
-            const body = node.querySelector('.bt-summary-body');
-            if (body) { body.innerHTML = msg.html || ''; return; }
-        }
-        // Fallback (id-less event from an older server): last summary node
-        // in the DOM, when the block ends at the newest message (else the
-        // last one in the page is an old one).
-        if (!this.atTail()) return;
-        const nodes = this.container.querySelectorAll('.bt-summary-msg .bt-summary-body');
-        const tgt = nodes[nodes.length - 1];
-        if (tgt) tgt.innerHTML = msg.html || '';
+        if (!node) return;
+        node.dataset.status = msg.status || 'completed';
+        node.toggleAttribute('data-empty', !!msg.empty);
+        const head = node.querySelector('.bt-summary-head');
+        if (head) head.textContent = summaryHead(msg.status);
+        const body = node.querySelector('.bt-summary-body');
+        if (body) body.innerHTML = msg.html || '';
     }
 
     thoughtHTML(msg) {
@@ -4195,8 +4209,12 @@ class BonitoChat {
 
         // Drag-drop — listen on the whole .bt-app so a drop anywhere in
         // the chat counts. dragover MUST preventDefault to enable drop.
+        // A drop zone inside the chat (an app's file list, say) takes a drag
+        // the standard way, by `preventDefault` on dragover and drop; the
+        // chat leaves such a drag to it and attaches nothing.
         this.onDragOver = (e) => {
             if (!this.dragHasFiles(e)) return;
+            if (e.defaultPrevented) { this.app.classList.remove('bt-drag-over'); return; }
             e.preventDefault();
             this.app.classList.add('bt-drag-over');
         };
@@ -4207,8 +4225,9 @@ class BonitoChat {
             this.app.classList.remove('bt-drag-over');
         };
         this.onDrop = (e) => {
-            e.preventDefault();
             this.app.classList.remove('bt-drag-over');
+            if (e.defaultPrevented) return;
+            e.preventDefault();
             const files = e.dataTransfer?.files;
             if (!files) return;
             for (const f of files) this.attachAdd(f, `dropped-${Date.now()}`);
@@ -4481,10 +4500,25 @@ class BonitoChat {
             const field = t && t.closest && t.closest('input, textarea, select');
             if (t && (t.isContentEditable || (field && field !== this.textInput) ||
                       (t.closest && t.closest('.monaco-editor')))) return;
+            // An app shown in the chat (an eval's result, in the transcript or
+            // moved to its own panel) may use ESC itself: to close a menu or a
+            // maximized preview. With the focus in it, the app hears ESC first,
+            // and the turn stops only when the app left the key alone: neither
+            // `preventDefault` nor `stopPropagation`, checked once the key has
+            // bubbled up to the window (onEscapeAfterApp).
+            if (t && t.closest && t.closest('.bt-embed')) { this.escapeForApp = e; return; }
+            e.preventDefault();
+            this.cancel();
+        };
+        this.onEscapeAfterApp = (e) => {
+            if (e !== this.escapeForApp) return;
+            this.escapeForApp = null;
+            if (e.defaultPrevented) return;
             e.preventDefault();
             this.cancel();
         };
         document.addEventListener('keydown', this.onEscapeKey, true);
+        window.addEventListener('keydown', this.onEscapeAfterApp);
     }
 
     // Fire a cancel notification. Used by both the stop button click

@@ -17,7 +17,7 @@ export ClaudeCodeAgent, MiMoAgent, OpenCodeAgent, KimiAgent, CodexAgent, MockAge
 export provider_name, label, icon
 export npm_package, npm_bin, bin_override, managed_packages
 export current_providers, find_provider, refresh_providers!
-export strip_injected_context, meaningful_prompt, reports_autonomous_origin
+export strip_injected_context, meaningful_prompt, reports_autonomous_origin, mode_waits_for_next_turn
 
 # `WorkerAgent` (BonitoAgents) also subtypes `AgentProvider`; the worker-spawned
 # binary providers are `BinAgent`s.
@@ -404,6 +404,18 @@ Whether this provider runs cycles of its own and tags each one's result
 """
 reports_autonomous_origin(::AgentProvider) = false
 reports_autonomous_origin(::ClaudeLike) = true
+
+"""
+    mode_waits_for_next_turn(p::AgentProvider) -> Bool
+
+Whether a permission mode picked while a turn runs only applies from the
+agent's next turn. Codex fixes a turn's approval policy and sandbox when the
+turn starts, so a turn started in "Auto review" keeps its guardian reviews
+after a switch to "Full access". The mocks' session settings copy Codex's.
+"""
+mode_waits_for_next_turn(::AgentProvider) = false
+mode_waits_for_next_turn(::CodexAgent) = true
+mode_waits_for_next_turn(::Union{MockAgent,MockAgent2}) = get(ENV, "BT_MOCK_ACP_SESSION_CONFIG", "") == "1"
 
 function strip_injected_context(::ClaudeLike, raw::AbstractString)
     s = String(raw)

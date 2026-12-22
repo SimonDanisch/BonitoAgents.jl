@@ -54,9 +54,9 @@ once to log in.
 
 Because Claude Code keeps its session files on the worker, **Discover** can
 list every folder you have ever used `claude` in and import it as a project,
-including the conversation history, which the dashboard reconciles into its
-transcript. Resuming a session continues it with the same context, now with
-the dashboard's rendering, file tree and live-app tooling on top.
+including the conversation history, which becomes the chat's transcript.
+Resuming a session continues it with the same context, now with the
+dashboard's rendering, file tree and live-app tooling on top.
 
 ## MiMo, OpenCode and Kimi Code
 
