@@ -7279,7 +7279,7 @@ function start_chat_client!(model::ChatModel; sync::Bool = false)
     if isempty(replay_msgs)
         # No replay (fresh session/new, or an agent without resume). If WE
         # have history but the agent doesn't (the session changed under us),
-        # feed ours forward as a one-shot text prelude on the next prompt.
+        # the next prompt says where the agent can read it.
         if !isempty(model.msgs_store) && prev_session_id != new_session_id
             arm_history_replay!(model)
         end
@@ -7524,52 +7524,24 @@ function fire_auto_prompt!(model::ChatModel)
     return nothing
 end
 
-# Build a transcript prelude from `msgs_store` to feed into claude's first
-# prompt after a session change (project synced to a new worker, restart
-# without a usable resume_id, etc.). User + agent turns only — tool calls
-# and thoughts are claude-internal artifacts and don't belong in the
-# conversation context. Capped at the last 60 turns to keep the prompt
-# size sane on long histories.
-function build_history_prelude(model::ChatModel)::String
-    relevant = ChatMsg[]
-    @lock model.lock begin
-        for m in model.msgs_store
-            (m isa UserMsg || m isa AgentMsg) && push!(relevant, m)
-        end
-    end
-    if length(relevant) > 60
-        relevant = relevant[end-59:end]
-    end
-    io = IOBuffer()
-    println(io, "Below is a transcript of our previous conversation on this project. ",
-        "I'm continuing where we left off — please read it for context, then respond ",
-        "to my new message after the divider.")
-    println(io)
-    println(io, "--- PREVIOUS CONVERSATION ---")
-    for m in relevant
-        if m isa UserMsg
-            println(io, "USER: ", m.text)
-        elseif m isa AgentMsg
-            println(io, "ASSISTANT: ", m.text)
-        end
-        println(io)
-    end
-    println(io, "--- END OF PREVIOUS CONVERSATION ---")
-    println(io)
-    println(io, "My new message:")
-    println(io)
-    return String(take!(io))
-end
+# What the next prompt opens with when the agent's session does not have this
+# chat's conversation (another provider, or a session that can't be loaded any
+# more): where to read it. Never the conversation itself: its last 60 messages
+# were pasted here once, about 9k tokens the agent had no say in. History import
+# (`prompt_text`) and the worker's `acp_title` recognize it by its first words
+# and its last line.
+const HISTORY_PRELUDE = """
+This chat has an earlier conversation that is not in this session. Read its newest \
+messages with `bt_history` (action="read") before you answer, and more of it when you need it.
 
-# Arm a one-shot history replay for the next prompt. Builds the prelude
-# **now** (so any messages the user types between arming and sending are
-# their own conversation, not part of the replay) and stashes it on the
-# model. Idempotent — a second arm before consume replaces the prelude.
+My new message:
+
+"""
+
+# Put `HISTORY_PRELUDE` in front of the next prompt, once.
 function arm_history_replay!(model::ChatModel)
-    @lock model.lock begin
-        model.pending_history_replay[] = build_history_prelude(model)
-    end
-    @info "chat history replay armed" project_id = model.project_id n_msgs = length(model.msgs_store)
+    @lock model.lock (model.pending_history_replay[] = HISTORY_PRELUDE)
+    @info "the agent's session lacks this chat's conversation; the next prompt says where it is" project_id = model.project_id
     return nothing
 end
 
@@ -8793,8 +8765,8 @@ function switch_provider!(model::ChatModel, new_provider::BinAgent)
     # claude-agent-acp UUID). Asking MiMo to `session/load` a session it never
     # created errors ("Internal error") and the restart fails — leaving the chat
     # dead with no model picker. Clearing it routes start! through `session/new`;
-    # the chat's history is fed forward to the new agent as a one-shot prelude
-    # (see `arm_history_replay!` in start_chat_client!).
+    # the new agent is told where to read the chat's history (see
+    # `arm_history_replay!` in start_chat_client!).
     agent.provider = new_provider
     agent.resume_session_id = nothing
     # The project's persisted id belongs to the previous provider too. Clear it

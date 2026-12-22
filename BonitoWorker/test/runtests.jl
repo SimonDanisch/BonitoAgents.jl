@@ -233,6 +233,7 @@ end
     # off entirely — drop it rather than title the row with our own prelude.
     @test BW.acp_title("Below is a transcript of our previous conversation on this " *
                        "project. I'm continuing where we left off --- PREVIOUS CONVER") == ""
+    @test BW.acp_title("This chat has an earlier conversation that is not in this session. Read its newest me") == ""
 
     # A provider whose binary isn't installed is skipped, not an error — a
     # machine with only Claude must still scan cleanly.

@@ -73,9 +73,10 @@ function run_suite(server)
             m !== nothing && m.agent.client !== nothing
         end
         m = state.chat_models[pstale.id]
-        # Fresh session, and the dead id is dropped rather than retried forever.
-        @test m.agent.resume_session_id === nothing
+        # Fresh session, and a restart loads that one: the dead id is dropped
+        # rather than retried forever.
         @test m.agent.client.session_id != "mock-stale-id"
+        @test m.agent.resume_session_id == m.agent.client.session_id
     end
     return server
 end

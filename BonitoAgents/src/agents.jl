@@ -231,7 +231,7 @@ function start!(a::WorkerAgent; on_frame::Union{Function,Nothing} = nothing, rep
         # A stored id the agent can't load any more (rotated, pruned, or written
         # by a different agent) must open a fresh session, not kill the chat.
         # The project self-heals: `record_bound_session!` writes the fresh id
-        # over the dead one, and the local history rides forward as a prelude.
+        # over the dead one, and the next prompt says where the history is.
         try
             rmsgs, load_result = ACP.replay_history(conn, load_params)
             a.resume_session_id, rmsgs, load_result
@@ -246,6 +246,9 @@ function start!(a::WorkerAgent; on_frame::Union{Function,Nothing} = nothing, rep
         fresh = new_session()
         fresh["sessionId"], ACP.Message[], fresh
     end
+    # A restart `start!`s this same agent object again: without the new
+    # session's id it opened an empty one, and the agent lost the conversation.
+    a.loads_sessions && (a.resume_session_id = session_id)
 
     a.client = ACP.Client(conn, session_id, a.worker_path, ACP._result_dict(result))
     # Only explicit prompt queueing permits overlapping session/prompt requests.

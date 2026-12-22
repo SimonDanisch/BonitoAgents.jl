@@ -71,6 +71,13 @@ pieces fit together.
   again. Its instructions, rule files included, went to the MCP server in one
   environment variable, and past Linux's 128 KiB for one variable the server did
   not start at all. The MCP server now asks the server for them.
+- A new chat no longer starts with the `AGENTS.md` of every package in `dev/` in
+  its context: up to 97k tokens before the first answer. The agent is told that
+  the packages are in `dev/`, and reads there what it needs.
+- *Restart session* keeps the agent's session in a chat that began on the running
+  server or switched its provider there. The agent started empty instead, and
+  was sent the chat's last 60 messages. Where it really starts anew (another
+  provider), it is told to read the chat with `bt_history`.
 - No information travels in environment variables between BonitoAgents' own
   processes any more. A chat's MCP server is launched with only its grant to
   the worker's relay, and asks the server for its instructions and dev mode; the

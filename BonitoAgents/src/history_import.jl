@@ -460,12 +460,14 @@ end
 has_method(msg::AbstractString, method::AbstractString) = occursin("\"method\":\"$method\"", msg)
 is_response(msg::AbstractString) = !occursin("\"method\":", msg)
 
-# The text of a `session/prompt`, as the chat showed it: without the transcript
-# a chat sent ahead of the message when its session had lost the conversation.
+# The text of a `session/prompt`, as the chat showed it: without what a chat sent
+# ahead of the message when its session had lost the conversation (before
+# 2026-12-23 a transcript of it, now `HISTORY_PRELUDE`).
 function prompt_text(m::AbstractDict)
     blocks = get(get(m, "params", Dict{String,Any}()), "prompt", Any[])
     text = join((String(get(b, "text", "")) for b in blocks
                  if b isa AbstractDict && get(b, "type", "") == "text"), "")
+    startswith(text, HISTORY_PRELUDE) && return String(chopprefix(text, HISTORY_PRELUDE))
     startswith(text, "Below is a transcript of our previous conversation") || return text
     r = findlast("My new message:", text)
     return r === nothing ? text : String(lstrip(text[nextind(text, last(r)):end]))

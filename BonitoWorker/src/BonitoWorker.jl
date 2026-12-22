@@ -3195,14 +3195,14 @@ end
 function acp_title(raw)
     raw isa AbstractString && !isempty(strip(raw)) || return ""
     s = String(raw)
-    # A provider switch replays the chat as a prelude, so the FIRST prompt of
-    # the new session is that whole transcript and the session lists as "Below
-    # is a transcript of our previous conversation…". The user's actual text
-    # follows the last divider.
+    # After a provider switch the FIRST prompt of the new session opens with our
+    # own words: where the chat's earlier conversation is, in older sessions a
+    # transcript of it. The user's actual text follows the last divider.
     m = findlast("My new message:", s)
     if m !== nothing
         s = String(strip(s[nextind(s, last(m)):end]))
-    elseif startswith(s, "Below is a transcript of our previous conversation")
+    elseif startswith(s, "Below is a transcript of our previous conversation") ||
+           startswith(s, "This chat has an earlier conversation that is not in this session")
         # Agents truncate the title (kimi at ~200 chars), so the divider is
         # often cut off — the real message is simply not in the string. Better
         # an empty preview, which falls back to the folder name, than a row

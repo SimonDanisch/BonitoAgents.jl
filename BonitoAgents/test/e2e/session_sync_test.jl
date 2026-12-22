@@ -125,3 +125,48 @@
         close(server)
     end
 end
+
+# A chat that began here (`session/new`) resumes its session on a restart, as one
+# opened from a stored session does. The new session's id was kept on the project
+# only, not on the running agent: Restart then opened an empty session, the
+# agent lost everything (its compacted context included), and the chat's last 60
+# messages were pasted into the next prompt instead (2026-12-22).
+@testitem "e2e:restart_keeps_session" setup = [SharedServer] tags = [:e2e] begin
+    TK = SharedServer.TestKit
+    BA = TK.BT
+    import JSON
+
+    # What the chat sent its agent: every message with this method.
+    function sent(state, pid, method)
+        io = IOBuffer()
+        BA.write_frames(io, BA.ChatHistory(state.db, pid))
+        frames = [JSON.parse(l) for l in eachline(seekstart(io))]
+        return [f["msg"] for f in frames if f["dir"] == "out" && get(f["msg"], "method", "") == method]
+    end
+
+    # The agent's record of the session: this chat's turn, then work done outside.
+    TK.REPLAY_FN[] = sid -> Any[TK.user("first question"), TK.text("live reply"),
+                                TK.user("outside question"), TK.text("outside reply")]
+    server = TK.dev_server(agent = p -> [TK.text(p == "first question" ? "live reply" : "second reply"), TK.end_turn()])
+    try
+        state = server.h.state
+        TK.open_browser(server)
+        pid = TK.new_chat(server; title = "restarted")
+        shows(text) = "(document.querySelector('.bt-messages')?.innerText ?? '').includes($(repr(text)))"
+        TK.send_message(server, "first question")
+        @test TK.wait_for(server, "the first reply", shows("live reply"); timeout = 60) == true
+
+        TK.click(server, ".bt-header-restart")
+        @test timedwait(() -> length(sent(state, pid, "session/load")) == 1, 60) === :ok
+        @test length(sent(state, pid, "session/new")) == 1
+        # The agent has the conversation: the next prompt is the user's message alone.
+        TK.send_message(server, "second question")
+        @test TK.wait_for(server, "the second reply", shows("second reply"); timeout = 60) == true
+        prompt = last(sent(state, pid, "session/prompt"))["params"]["prompt"]
+        @test join(get(b, "text", "") for b in prompt) == "second question"
+        @test isempty(TK.js_errors(server))
+    finally
+        TK.REPLAY_FN[] = sid -> Any[]
+        close(server)
+    end
+end
