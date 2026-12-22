@@ -8590,7 +8590,7 @@ function chat_header(session::Bonito.Session, model::ChatModel)
                 title = "Add what was done on this session outside BonitoAgents (in the agent's " *
                         "own app, on another server). Restarts the session; adds messages, never removes any."),
             menu_item("Rules", "rules"; class = "bt-header-rules",
-                title = "The rules this chat's agent follows: this folder's, yours, the packages' in dev/"),
+                title = "The rules this chat's agent follows: this folder's, yours, the project's own"),
             pane === nothing ? nothing : DOM.div(; class = "bw-menu-sep"),
             pane === nothing ? nothing :
                 menu_item("Debug BonitoAgents", "debug"; class = "bt-header-debug",

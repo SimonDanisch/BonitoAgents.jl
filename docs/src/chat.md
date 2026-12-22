@@ -181,8 +181,7 @@ pickers, and the agent provider. Everything you *do* to a chat lives in the
 **⋯ menu** next to them: *Review changes*, *Continue on* another worker,
 *Compact*, *Restart session*, *Rules* and *Debug BonitoAgents*. *Rules* edits the
 rules of every chat in this project folder and your own, and shows exactly what
-this chat's agent is told, including the `AGENTS.md` (else `CLAUDE.md`) of each
-package the project develops in `dev/`. Admins also find two
+this chat's agent is told. Admins also find two
 switches there, both off by default: *Remote julia* (may this chat's agent run
 Julia and copy folders on other workers, see the tools page) and *Dev mode*
 (see the development page). Every user finds three more, also off by default:

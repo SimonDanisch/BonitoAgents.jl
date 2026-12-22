@@ -18,9 +18,9 @@ when an agent needs to reread it after resuming or compacting. MCP clients
 decide how to surface initialization instructions; `bt_help` remains available
 as a tool. Each tool also describes its own arguments and limits.
 
-Add your own server-wide rules in **Settings → Agent instructions**. They are
-stored in the server's `AGENTS.md`, composed with the built-in workflow and any
-app or development briefing, and read on agent session bring-up. Restart an
+Add your own rules in **Settings → All my chats**. They are composed with the
+built-in workflow and any app or development briefing, and read on agent session
+bring-up. Restart an
 existing agent session to receive edits. Claude also receives the briefing via
 its native system-prompt append; other providers use the common MCP path. This
 does not write or replace the project's own `AGENTS.md` or `CLAUDE.md`.
@@ -508,9 +508,9 @@ bt_rules(action="propose", scope="user", rule="Never push without asking.")
 Besides the built-in workflow guidance, every agent is told its user's rules
 (Settings → All my chats), its project
 folder's (the chat's ⋯ → Rules, for every chat in a folder of that name on any
-worker) and the `AGENTS.md`, else `CLAUDE.md`, of each package the project
-develops in `dev/`, which the worker reads when the session starts. `list`
-returns them. When the user states a rule that should hold from now on, the
+worker) and the project's own `AGENTS.md`, else `CLAUDE.md`. Of the packages the
+project develops it is told only that they are in `dev/`; a package's rules it
+reads there, from its own file. `list` returns the user's and the folder's rules. When the user states a rule that should hold from now on, the
 agent proposes it with `propose` and a `scope` of `user` or `folder`. The chat
 shows it on a card with **Accept** and **Dismiss**; it is kept only when the
 user accepts, and then reaches sessions started after.

@@ -88,7 +88,7 @@ include("github.jl")           # "From GitHub" project template
 include("dev_api.jl")          # inspection API + the "Debug BonitoAgents" chat
 include("chat_messaging.jl")   # opt-in peer coordination, independent of dev tools
 include("history_search.jl")   # bt_history: agents search and read chats' histories, within their permissions
-include("rules.jl")            # the rules agents get: the server's, a user's, a folder's, the packages' in dev/
+include("rules.jl")            # the rules agents get: a user's, a folder's, the project's own
 include("diagnostics.jl")      # timings, browser tabs and their consoles, for the dev tools
 include("apps.jl")             # apps: permanent server parts with a chat, a pane and MCP tools of their own
 include("plugins.jl")          # opt-in app packages discovered from the server environment

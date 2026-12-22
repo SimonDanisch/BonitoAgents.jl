@@ -1749,27 +1749,6 @@ function folder_rule_file(dir::AbstractString; max_bytes::Int = 16_384)
 end
 
 """
-    rule_files(root; max_bytes = 16_384) -> Vector{Dict}
-
-The rule file of every package the project at `root` develops in `dev/`:
-`dev/<package>/AGENTS.md`, else its `CLAUDE.md`, each cut at `max_bytes`, as
-`{package, file, text, truncated}`. None for a project without `dev/`.
-"""
-function rule_files(root::AbstractString; max_bytes::Int = 16_384)
-    dev = joinpath(root, "dev")
-    files = Dict{String,Any}[]
-    isdir(dev) || return files
-    for package in sort!(readdir(dev))
-        isdir(joinpath(dev, package)) || continue
-        f = folder_rule_file(joinpath(dev, package); max_bytes)
-        f === nothing && continue
-        f["package"] = package
-        push!(files, f)
-    end
-    return files
-end
-
-"""
     home_rule_file(; max_bytes = 16_384) -> Union{Dict,Nothing}
 
 Claude Code's global instructions on this machine, `~/.claude/CLAUDE.md` (in
@@ -1786,9 +1765,9 @@ Respond to `{type:"rule_files", request_id, root}` with the rule files the serve
 puts into the instructions of the chat's agent when its session starts:
 
     {type: "rule_files_response", request_id,
-     files: [{package, file, text, truncated}, …],   # rule_files(root)
-     folder: {file, text, truncated},                # the project's own; absent without one
-     home: {file, text, truncated}}                  # home_rule_file(); absent without one
+     dev: true,                         # whether the project has a dev/ folder
+     folder: {file, text, truncated},   # the project's own; absent without one
+     home: {file, text, truncated}}     # home_rule_file(); absent without one
 
 A file that cannot be read: `{type: "rule_files_response", request_id, error}`.
 """
@@ -1797,7 +1776,7 @@ function handle_rule_files(ws, cmd::AbstractDict)
     response = try
         root = String(get(cmd, "root", ""))
         r = Dict{String,Any}("type" => "rule_files_response", "request_id" => request_id,
-                             "files" => rule_files(root))
+                             "dev" => isdir(joinpath(root, "dev")))
         folder = folder_rule_file(root)
         folder === nothing || (r["folder"] = folder)
         home = home_rule_file()

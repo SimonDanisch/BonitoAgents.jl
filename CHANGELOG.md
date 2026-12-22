@@ -18,9 +18,9 @@ pieces fit together.
 - Rules for agents at two levels: your own for all your chats (Settings → All
   my chats), and a project folder's for every chat in a folder of that name on
   any worker (the chat's ⋯ → Rules). A server's `AGENTS.md` joins the rules of
-  each of its users once. Each package the
-  project develops in `dev/` brings its own `AGENTS.md` (else `CLAUDE.md`), read
-  from the worker when a session starts. ⋯ → Rules also shows exactly what the
+  each of its users once. A package's own rules stay in its `AGENTS.md` or
+  `CLAUDE.md`: the agent is told that the project's packages are in `dev/`, and
+  reads them there. ⋯ → Rules also shows exactly what the
   chat's agent is told. When you state a rule, the agent can propose it with
   `bt_rules`; it is kept only when you accept it on the card.
 

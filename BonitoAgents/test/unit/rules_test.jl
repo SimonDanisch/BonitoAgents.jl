@@ -1,6 +1,5 @@
 # The rules agents get beyond their chat: a user's and a folder's, kept in the
-# server's database, and the rule files of the packages a project develops in
-# dev/, read by its worker. `agents_prompt_appendix` composes them.
+# server's database, and the project's own rule file, read by its worker. `agents_prompt_appendix` composes them.
 @testitem "unit:rules" tags = [:unit] begin
     using Test, Dates
     using BonitoAgents, BonitoWorker
@@ -53,22 +52,18 @@
         @test isfile(joinpath(dir, "AGENTS.md.moved"))
     end
 
-    @testset "the worker reads dev/<package>/AGENTS.md, else CLAUDE.md" begin
+    @testset "the worker reads a folder's AGENTS.md, else CLAUDE.md" begin
         root = mktempdir()
-        @test isempty(BonitoWorker.rule_files(root))           # no dev/
         mkpath(joinpath(root, "dev", "Mantle"))
         write(joinpath(root, "dev", "Mantle", "AGENTS.md"), "Mantle never specializes to its backends.")
         write(joinpath(root, "dev", "Mantle", "CLAUDE.md"), "not this one")
         mkpath(joinpath(root, "dev", "Lava"))
         write(joinpath(root, "dev", "Lava", "CLAUDE.md"), "Lava rule " * "é"^20)
         mkpath(joinpath(root, "dev", "NoRules"))
-        write(joinpath(root, "dev", "README.md"), "a file, not a package")
-        files = BonitoWorker.rule_files(root)
-        @test [(f["package"], f["file"]) for f in files] == [("Lava", "CLAUDE.md"), ("Mantle", "AGENTS.md")]
-        @test files[2]["text"] == "Mantle never specializes to its backends."
-        @test !files[2]["truncated"]
+        whole = BonitoWorker.folder_rule_file(joinpath(root, "dev", "Mantle"))
+        @test whole["text"] == "Mantle never specializes to its backends." && !whole["truncated"]
         # Cut at the limit, never inside a character (é is two bytes).
-        cut = only(f for f in BonitoWorker.rule_files(root; max_bytes = 13) if f["package"] == "Lava")
+        cut = BonitoWorker.folder_rule_file(joinpath(root, "dev", "Lava"); max_bytes = 13)
         @test cut["truncated"]
         @test isvalid(cut["text"]) && cut["text"] == "Lava rule é"
         # The project's own file, the same way, and nothing without one.
@@ -102,17 +97,18 @@
         BA.store_rule_doc!(state.db, "user", "bob", "BOB RULE"; by = "bob")
         BA.store_rule_doc!(state.db, "folder", "AgentsDev", "FOLDER RULE"; by = "alice")
         BA.store_rule_doc!(state.db, "folder", "Other", "OTHER FOLDER RULE"; by = "alice")
-        files = BA.WorkerRules([BA.RuleFile("Mantle", "AGENTS.md", "PACKAGE RULE", false),
-                                BA.RuleFile("Lava", "CLAUDE.md", "LONG RULE", true)],
-                               BA.RuleFile("", "CLAUDE.md", "PROJECT FILE RULE", false),
-                               BA.RuleFile("", "CLAUDE.md", "HOME RULE", false))
+        files = BA.WorkerRules(true,
+                               BA.RuleFile("CLAUDE.md", "PROJECT FILE RULE", true),
+                               BA.RuleFile("CLAUDE.md", "HOME RULE", false))
         text = BA.agents_prompt_appendix(state, p.id; files)
         @test startswith(text, BA.BUILTIN_AGENT_RULES)
         order = [findfirst(m, text).start for m in ("# Rules from the user", "USER RULE",
             "# Rules for the AgentsDev folder", "FOLDER RULE", "# Rules of this project (CLAUDE.md)",
-            "PROJECT FILE RULE", "# Rules of Mantle (dev/Mantle/AGENTS.md)", "PACKAGE RULE", "LONG RULE")]
+            "PROJECT FILE RULE", "[cut here; the whole file is CLAUDE.md]")]
         @test issorted(order)
-        @test occursin("[cut here; the whole file is dev/Lava/CLAUDE.md]", text)
+        # Where the packages are, and only in a project that has a dev/.
+        @test occursin("The packages it develops are in `dev/`", text)
+        @test !occursin("`dev/`", plain)
         @test !occursin("BOB RULE", text) && !occursin("OTHER FOLDER RULE", text)
         # The home file is never part of the instructions: it becomes the user's
         # rules once (`import_home_rules!`).
@@ -120,11 +116,11 @@
         # Codex reads the project's own file itself: not a second time here.
         p.provider = BA.AgentProviders.provider_name(BA.AgentProviders.CodexAgent())
         @test !occursin("PROJECT FILE RULE", BA.agents_prompt_appendix(state, p.id; files))
-        @test occursin("PACKAGE RULE", BA.agents_prompt_appendix(state, p.id; files))
+        @test occursin("The packages it develops are in `dev/`", BA.agents_prompt_appendix(state, p.id; files))
         p.provider = claude
         # A worker that is not connected has no rule files to give.
         none = BA.worker_rules(state, p)
-        @test isempty(none.packages) && none.folder === nothing && none.home === nothing
+        @test !none.dev && none.folder === nothing && none.home === nothing
     end
 
     @testset "Claude Code's global CLAUDE.md becomes the user's rules, once" begin
@@ -132,7 +128,7 @@
         p = BA.ProjectInfo("p1", "AgentsDev", "w1", mktempdir(), "/w/AgentsDev", now(UTC))
         p.owner = "alice"
         state.projects[][p.id] = p
-        home(text) = BA.WorkerRules(BA.RuleFile[], nothing, BA.RuleFile("", "CLAUDE.md", text, false))
+        home(text) = BA.WorkerRules(false, nothing, BA.RuleFile("CLAUDE.md", text, false))
         BA.import_home_rules!(state, p, BA.WorkerRules())
         @test !BA.has_rule_doc(state.db, "user", "alice")
         BA.import_home_rules!(state, p, home("Always use the root environment."))
@@ -168,7 +164,7 @@
         @test_throws r"not attached to one" BA.dev_request(state, "rules", Dict{String,Any}("action" => "list"), "")
         listed = ask(action = "list")
         @test listed["user"] == "first rule\nnever push without asking"
-        @test listed["folder"]["name"] == "AgentsDev" && isempty(listed["packages"])
+        @test listed["folder"]["name"] == "AgentsDev"
 
         # The call's card: a proposal draws Accept / Dismiss, a list stays JSON.
         m = BA.build_mcp_msg(BA.RulesToolMsg, BA.Message("t1", "other", "bt_rules", "", "completed", "",

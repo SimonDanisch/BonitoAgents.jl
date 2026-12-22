@@ -1,6 +1,6 @@
 # ⋯ → Rules: the rules a chat's agent follows, from a real worker. The project
-# develops a package in dev/ whose AGENTS.md the worker reads; the dialog shows
-# it in what the agent is told. A rule saved for the folder is there when the
+# develops a package in dev/ with an AGENTS.md: the agent is told that packages
+# are in dev/, never the text of their rules. A rule saved for the folder is there when the
 # dialog opens again and is part of what the agent is told.
 @testitem "e2e:rules" setup = [SharedServer] tags = [:e2e] begin
     TK = SharedServer.TK
@@ -22,9 +22,9 @@
         TK.wait_for(s, "the Rules dialog", "!!$dialog && $dialog.offsetParent !== null"; timeout = 30)
     end
     @test open_rules() == true
-    @test TK.wait_for(s, "the package's rules from the worker",
-        "$preview.includes('MANTLE RULE: never specialize to a backend.')"; timeout = 30) == true
-    @test TK.eval_js(s, "$preview.includes('# Rules of Mantle (dev/Mantle/AGENTS.md)')")
+    @test TK.wait_for(s, "where the packages are, from the worker",
+        "$preview.includes('The packages it develops are in `dev/`')"; timeout = 30) == true
+    @test TK.eval_js(s, "!$preview.includes('Mantle') && !$preview.includes('MANTLE RULE')")
 
     folder = "$dialog.querySelector('.bt-rules-folder')"
     TK.eval_js(s, "(() => { const t = $folder; t.value = 'FOLDER RULE: run the tests before pushing.'; " *
@@ -38,7 +38,7 @@
     @test open_rules() == true
     @test TK.wait_for(s, "the folder's rule again",
         "$folder.value === 'FOLDER RULE: run the tests before pushing.' && " *
-        "$preview.includes('FOLDER RULE: run the tests before pushing.') && $preview.includes('MANTLE RULE')";
+        "$preview.includes('FOLDER RULE: run the tests before pushing.')";
         timeout = 30) == true
     # Closed, so no later item on the shared server finds it open.
     TK.eval_js(s, "$dialog.closest('.bw-modal-card').querySelector('.bw-modal-close').click()")
