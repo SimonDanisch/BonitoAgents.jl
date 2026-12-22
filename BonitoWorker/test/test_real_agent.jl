@@ -272,7 +272,7 @@ end
         rm(projects_root; recursive = true, force = true)
         # Keep the worker log on failure for postmortem; otherwise delete.
         ts = Test.get_testset()
-        keep_log = ts isa Test.DefaultTestSet && ts.anynonpass
+        keep_log = ts isa Test.DefaultTestSet && !iszero(ts.anynonpass)   # a UInt8 since Julia 1.13
         if keep_log
             @info "worker log retained for postmortem" path=worker_log
         else
