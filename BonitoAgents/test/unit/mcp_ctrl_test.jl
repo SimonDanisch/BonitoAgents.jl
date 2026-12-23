@@ -39,6 +39,7 @@ const BT = BonitoAgents
         # The built-ins that need skills go with the skills.
         @test Set(o["disallowedTools"]) == Set(["Skill", "Workflow", "ScheduleWakeup", "ReportFindings"])
         @test o["settings"]["autoMemoryEnabled"] === false
+        @test o["settings"]["autoCompactWindow"] == 600_000
         # Without the user's settings Claude Code would delete transcripts after
         # 30 days, and resuming a chat reads its transcript.
         @test o["settings"]["cleanupPeriodDays"] >= 36500

@@ -21,7 +21,12 @@ mcp_list_payload(mcp_servers) =
 #   * Transcripts are kept: resuming a chat reads its transcript, and Claude Code
 #     deletes those older than `cleanupPeriodDays`, 30 days by default.
 #   * No claude.ai connectors: the account's MCP servers are not this chat's tools.
+#   * Compaction near 600k tokens of context (it runs 33k before), where Claude
+#     Code's own default is 400k on a model with a 1M window. A smaller window
+#     caps it. `/autocompact` in a chat has no effect: it writes to the
+#     settings file these sessions do not load.
 const CLAUDE_SESSION_SETTINGS = Dict{String,Any}(
+    "autoCompactWindow" => 600_000,
     "autoMemoryEnabled" => false,
     "cleanupPeriodDays" => 36500,
     "disableClaudeAiConnectors" => true)

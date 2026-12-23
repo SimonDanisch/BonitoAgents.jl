@@ -64,6 +64,8 @@ pieces fit together.
   `tools/` and `acp.jsonl`, and the server's `AGENTS.md`. The first start of this
   version imports those once and leaves the files in place, so an older version
   still finds them. Deleting a chat deletes its history too.
+- Claude chats compact near 600k tokens of context instead of Claude Code's
+  default of 400k, on models with a 1M window.
 
 ### Fixed
 
