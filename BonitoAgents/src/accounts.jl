@@ -88,7 +88,7 @@ function watch_authelia_log!(auth::LoginAuth, state::ServerState; every::Real = 
     path = authelia_log_file(auth.config)
     return Base.errormonitor(@async while Bonito.HTTPServer.isrunning(state.srv)
         rotate_by_copy!(path, max_bytes)
-        sleep(every)
+        sleep_while_running(state.srv, every)
     end)
 end
 

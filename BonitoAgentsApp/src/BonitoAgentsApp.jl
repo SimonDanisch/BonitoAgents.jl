@@ -377,7 +377,10 @@ end
                 working_dir   = mkpath(joinpath(dir, "working")),
                 # The scan would start every installed agent to list its
                 # sessions, and precompilation then waits on those processes.
-                scan_on_connect = false)
+                scan_on_connect = false,
+                # Not the active environment's plugins too: they are no
+                # dependencies of this package, so precompilation cannot load them.
+                apps = BonitoAgents.BUILTIN_APPS)
             url = "http://127.0.0.1:$(state.srv.port)"
             # Bake the WORKER handshake. The desktop app spawns a second Julia
             # process (`-m BonitoAgentsApp worker`) whose connection (dial, link
