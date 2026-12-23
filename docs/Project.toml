@@ -20,6 +20,7 @@ MsgPack = "99f44e22-a591-53d1-9472-aa23ef4bd671"
 RemoteSync = "8d4f0e91-3a2b-4d6c-9e8f-1a2b3c4d5e6f"
 WorkerLink = "03840273-e5e6-4e74-9050-e95881fcd827"
 [sources]
+Bonito = {url = "https://github.com/SimonDanisch/Bonito.jl.git", rev = "sd/browser-arrays-and-ranges"}
 BonitoAgents = {path = "../BonitoAgents"}
 AgentClientProtocol = {path = "../AgentClientProtocol"}
 AgentProviders = {path = "../AgentProviders"}
@@ -31,5 +32,5 @@ BonitoBook = {rev = "main", url = "https://github.com/SimonDanisch/BonitoBook.jl
 MsgPack = {url = "https://github.com/JuliaIO/MsgPack.jl", rev = "master"}
 
 [compat]
-Bonito = "5.3"
+Bonito = "5.4"
 BonitoWidgets = "0.1.4"

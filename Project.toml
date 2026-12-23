@@ -11,6 +11,7 @@ RemoteSync = "8d4f0e91-3a2b-4d6c-9e8f-1a2b3c4d5e6f"
 WorkerLink = "03840273-e5e6-4e74-9050-e95881fcd827"
 
 [sources]
+Bonito = {url = "https://github.com/SimonDanisch/Bonito.jl.git", rev = "sd/browser-arrays-and-ranges"}
 AgentClientProtocol = {path = "AgentClientProtocol"}
 BonitoAgents = {path = "BonitoAgents"}
 BonitoBook = {rev = "main", url = "https://github.com/SimonDanisch/BonitoBook.jl.git"}
@@ -21,5 +22,5 @@ RemoteSync = {path = "RemoteSync"}
 WorkerLink = {path = "WorkerLink"}
 
 [compat]
-Bonito = "5.3"
+Bonito = "5.4"
 BonitoWidgets = "0.1.4"
