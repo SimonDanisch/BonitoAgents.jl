@@ -195,8 +195,14 @@ end
 trim_history_daily!(state::ServerState; every::Real = 24 * 3600.0) =
     Base.errormonitor(@async while Bonito.HTTPServer.isrunning(state.srv)
         trim_history!(state.db)
-        sleep(every)
+        sleep_while_running(state.srv, every)
     end)
+
+# Waits `seconds`, or until the server closes. One long `sleep` would outlive a
+# closed server, and a precompile that ran a server waits for every open timer:
+# the daily trim's kept the app bundle's build from ending.
+sleep_while_running(srv::Bonito.Server, seconds::Real) =
+    timedwait(() -> !Bonito.HTTPServer.isrunning(srv), seconds; pollint = 1.0)
 
 # Where the server may listen. Behind the proxy and on one machine, localhost
 # only: Caddy forwards to it there, and a server that lets every worker in must

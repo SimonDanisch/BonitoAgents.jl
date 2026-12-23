@@ -69,6 +69,9 @@ pieces fit together.
 
 ### Fixed
 
+- Precompiling BonitoAgentsApp from source ends again, and works in an
+  environment with a plugin in it. The daily trim of the history left a 24 hour
+  timer behind that precompilation waited for.
 - A chat whose project develops many packages in `dev/` has its `bt_*` tools
   again. Its instructions, rule files included, went to the MCP server in one
   environment variable, and past Linux's 128 KiB for one variable the server did
