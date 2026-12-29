@@ -413,7 +413,7 @@ function update_note(st::Symbol; busy::Integer = 0, error::AbstractString = "", 
     st === :installing &&
         return "Installing the new version, which takes a few minutes. Nothing to do: the worker restarts and reconnects by itself."
     st === :restarting &&
-        return "Installed. The worker restarts and reconnects by itself; if it stays away for more than a few minutes, read its log on that machine."
+        return "The worker restarts and reconnects by itself; if it stays away for more than a few minutes, read its log on that machine."
     st === :failed &&
         return "The update failed: $(why). The worker tries again in five minutes; Update now tries right away."
     st === :reinstall && return isempty(why) ?

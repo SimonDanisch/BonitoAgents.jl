@@ -69,6 +69,9 @@ pieces fit together.
 
 ### Fixed
 
+- A worker whose Julia was updated by juliaup while it ran could not install a
+  new worker build: every try failed with "could not spawn …/zstd". It now
+  restarts on the new Julia first.
 - Precompiling BonitoAgentsApp from source ends again, and works in an
   environment with a plugin in it. The daily trim of the history left a 24 hour
   timer behind that precompilation waited for.

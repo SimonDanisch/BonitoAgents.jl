@@ -776,6 +776,26 @@ end
     WL.kill!(server, "done")
 end
 
+# hp, 2026-12-23: juliaup had replaced Julia 1.13.4 by 1.13.5 a minute after the
+# worker started, and every install failed ("could not spawn …/zstd").
+@testset "an update without the worker's Julia restarts it first" begin
+    w = BW.Worker(BW.WorkerConfig(; server_url = "http://127.0.0.1:1",
+        worker_id = "update-julia-gone-test", name = "upd", mcp_command = "julia",
+        mcp_arguments = String[], projects_root = mktempdir(),
+        update_config = Dict{String,Any}("auto_update" => true)))
+    spec = Dict("repo" => "https://example.test/agents.git", "rev" => "main", "source_id" => "abc123",
+                "bonito_url" => "https://example.test/bonito.git", "bonito_rev" => "master")
+    restarted = BW.Worker[]
+    gone = joinpath(mktempdir(), "julia-1.13.4", "bin", "julia")
+    @test_logs (:info, r"Julia is gone") match_mode = :any BW.run_auto_update!(w, spec;
+        immediate = true, julia = gone, restart = x -> push!(restarted, x))
+    @test restarted == [w]
+    @test w.update.status == ""          # nothing was installed, nothing failed
+    @test !haskey(w.config.update_config, "update_spec")
+    @test isfile(BW.julia_bin())
+    close(w)
+end
+
 # A file piece is one msgpack bin. Without Bonito loaded (as on every worker)
 # a `Vector{UInt8}` packed as an array of 262144 numbers, which the server took
 # 49 ms and 4.5 MB of garbage to decode per piece: images loaded at 5 MB/s.
