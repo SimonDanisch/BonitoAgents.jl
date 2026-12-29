@@ -663,12 +663,14 @@ compaction_text(c::AgentClientProtocol.Compaction) = c.status == "failed" ? c.er
 
 # A short note from BonitoAgents itself in the transcript ("Added 3 messages
 # from work on this session outside BonitoAgents."): the same centered
-# separator, always shown.
+# separator, always shown. `fork` marks the one a forked chat starts with
+# (`fork_chat!`): the agent has nothing of what is above it.
 struct NoteMsg <: ChatMsg
     id::String
     text::String
+    fork::Bool
 end
-NoteMsg(text::AbstractString) = NoteMsg(string(uuid4()), String(text))
+NoteMsg(text::AbstractString; fork::Bool = false) = NoteMsg(string(uuid4()), String(text), fork)
 
 # Under MARKDOWN_LOCK (reentrant — markdown_html locks it again): the
 # read-render-write must be atomic against an update's text change + cache
@@ -7279,8 +7281,11 @@ function start_chat_client!(model::ChatModel; sync::Bool = false)
     if isempty(replay_msgs)
         # No replay (fresh session/new, or an agent without resume). If WE
         # have history but the agent doesn't (the session changed under us),
-        # the next prompt says where the agent can read it.
-        if !isempty(model.msgs_store) && prev_session_id != new_session_id
+        # the next prompt says where the agent can read it. A fork's session has
+        # none of it until its first message, also when it was restarted before.
+        if unstarted_fork(model)
+            arm_history_replay!(model, FORK_PRELUDE)
+        elseif !isempty(model.msgs_store) && prev_session_id != new_session_id
             arm_history_replay!(model)
         end
     elseif use_replay
@@ -7538,9 +7543,29 @@ My new message:
 
 """
 
-# Put `HISTORY_PRELUDE` in front of the next prompt, once.
-function arm_history_replay!(model::ChatModel)
-    @lock model.lock (model.pending_history_replay[] = HISTORY_PRELUDE)
+# The same for a forked chat's first message. Its context is empty because the
+# user wants it so: the agent looks things up when it needs them, and doesn't
+# start by reading. Opens like `HISTORY_PRELUDE`, which the worker's `acp_title`
+# knows it by.
+const FORK_PRELUDE = """
+This chat has an earlier conversation that is not in this session: I forked the chat \
+to go on with an empty context. Look things up in it with `bt_history` when you need them.
+
+My new message:
+
+"""
+
+# A fork nobody has written in yet: no user message since its fork note.
+function unstarted_fork(model::ChatModel)
+    @lock model.lock begin
+        i = findlast(m -> m isa UserMsg || (m isa NoteMsg && m.fork), model.msgs_store)
+        return i !== nothing && model.msgs_store[i] isa NoteMsg
+    end
+end
+
+# Put `prelude` in front of the next prompt, once.
+function arm_history_replay!(model::ChatModel, prelude::AbstractString = HISTORY_PRELUDE)
+    @lock model.lock (model.pending_history_replay[] = prelude)
     @info "the agent's session lacks this chat's conversation; the next prompt says where it is" project_id = model.project_id
     return nothing
 end
@@ -8299,6 +8324,29 @@ function chat_header(session::Bonito.Session, model::ChatModel)
         end)
     end
 
+    # Fork: a new chat here with this chat's history and an empty context
+    # (`fork_chat!`), opened when its copy is done. Works mid-turn as well.
+    forking = Ref(false)
+    function fork_this_chat()
+        project_now === nothing && return
+        lock(() -> isempty(model.msgs_store), model.lock) &&
+            (problem("Nothing to fork yet: this chat is empty"); return)
+        forking[] && return
+        forking[] = true
+        safe_set!(header_status, "Forking the chat…")
+        Base.errormonitor(@async try
+            fork = fork_chat!(state, project_now)
+            pane.navigate[] = fork.id
+        catch e
+            @warn "forking the chat failed" project_id exception = (e, catch_backtrace())
+            problem("Could not fork the chat: " * first(split(sprint(showerror, e), '\n')))
+        finally
+            forking[] = false
+            safe_set!(header_status, "")
+        end)
+        return
+    end
+
     # Compact: fires Claude's `/compact` as a turn — the agent summarizes the
     # conversation so far (freeing up context) and replies with a summary
     # boundary, rendered as a centered separator (`SummaryMsg`). Rides the normal
@@ -8320,6 +8368,8 @@ function chat_header(session::Bonito.Session, model::ChatModel)
                 @warn "compact failed" exception = (e, catch_backtrace())
                 problem("Compact failed: " * first(split(sprint(showerror, e), '\n')))
             end
+        elseif action == "fork"
+            fork_this_chat()
         elseif action == "restart"
             restart_status[] = "__click__"
         elseif action == "sync"
@@ -8547,6 +8597,10 @@ function chat_header(session::Bonito.Session, model::ChatModel)
     delete_item = (project_now === nothing || app_of(state, project_now) !== nothing) ? nothing :
         menu_item("Delete chat", "delete"; class = "bw-menu-danger bt-header-delete",
             title = "Delete this chat for good")
+    fork_item = (delete_item === nothing || pane === nothing) ? nothing :
+        menu_item("Fork chat", "fork"; class = "bt-header-fork",
+            title = "Open a new chat in this folder with a copy of this chat's history, whose agent " *
+                    "starts with an empty context. This chat stays as it is.")
 
     menu = Menu(
         [
@@ -8554,6 +8608,7 @@ function chat_header(session::Bonito.Session, model::ChatModel)
             export_item,
             DOM.div(; class = "bw-menu-sep"),
             continue_items,
+            fork_item,
             menu_item("Compact", "compact";
                 title = "Summarize the conversation so far to free up context (/compact)"),
             menu_item("Restart session", "restart"; class = "bt-header-restart",

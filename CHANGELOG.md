@@ -24,6 +24,9 @@ pieces fit together.
   chat's agent is told. When you state a rule, the agent can propose it with
   `bt_rules`; it is kept only when you accept it on the card.
 
+- **Fork chat** in a chat's ⋯ menu: a new chat in the same folder with a copy of
+  the whole history and the same agent settings, whose agent starts with an empty
+  context and looks things up in the history when it needs them.
 - The sidebar has a search box: it finds chats by title (or folder), the open
   ones first, then every other one, the most recently used first: closed chats,
   chats never used, and the sessions the workers' scans found. A result opens
@@ -69,6 +72,9 @@ pieces fit together.
 
 ### Fixed
 
+- A worker whose Julia was updated by juliaup while it ran could not install a
+  new worker build: every try failed with "could not spawn …/zstd". It now
+  restarts on the new Julia first.
 - Precompiling BonitoAgentsApp from source ends again, and works in an
   environment with a plugin in it. The daily trim of the history left a 24 hour
   timer behind that precompilation waited for.

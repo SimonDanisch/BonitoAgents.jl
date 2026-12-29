@@ -211,15 +211,55 @@ function forget_chat!(h::ChatHistory)
     return nothing
 end
 
+"""
+    copy_chat!(from::ChatHistory, to::ChatHistory; batch = 500)
+
+Copy the transcript and tool bodies of `from` to the new chat `to`, as they are
+when this starts. The agent's session and its ACP frames are not copied. In
+batches, so a long chat doesn't hold the database from everyone else.
+"""
+function copy_chat!(from::ChatHistory, to::ChatHistory; batch::Int = 500)
+    db = from.db
+    columns = "ts, kind, ref, title, text, tool_kind, tool_status, tool_key"
+    _, newest = message_version(from)
+    copied = 0
+    while copied < newest
+        copied = @lock db.lock begin
+            upto = only(query(r -> Int(r.id), db.db,
+                """SELECT max(id) AS id FROM
+                   (SELECT id FROM messages WHERE chat = ? AND id > ? AND id <= ? ORDER BY id LIMIT ?)""",
+                (from.chat, copied, newest, batch)))
+            exec!(db.db, """INSERT INTO messages (chat, $columns) SELECT ?, $columns FROM messages
+                            WHERE chat = ? AND id > ? AND id <= ? ORDER BY id""",
+                  (to.chat, from.chat, copied, upto))
+            upto
+        end
+        yield()
+    end
+    keys = @lock db.lock query(r -> (String(r.id), String(r.part)), db.db,
+        "SELECT id, part FROM tools WHERE chat = ?", (from.chat,))
+    for part_of in Iterators.partition(keys, batch)
+        @lock db.lock SQLite.transaction(db.db) do
+            stmt = DBInterface.prepare(db.db,
+                """INSERT INTO tools (chat, id, part, body, ts, trimmed)
+                   SELECT ?, id, part, body, ts, trimmed FROM tools WHERE chat = ? AND id = ? AND part = ?""")
+            foreach(((id, part),) -> exec!(stmt, (to.chat, from.chat, id, part)), part_of)
+            DBInterface.close!(stmt)
+        end
+        yield()
+    end
+    return nothing
+end
+
 # ── Messages ─────────────────────────────────────────────────────────────────
 
 """
     MessageRow
 
 One message of a transcript as the history stores it. `kind` is one of `user`,
-`agent`, `thought`, `tool`, `plan` and `summary`; `ref` is a thought's or a
-tool's id, `title` a tool's title, and `text` the message, a tool's summary or a
-plan's entries as `[x] entry` lines.
+`agent`, `thought`, `tool`, `plan`, `summary` and `note`; `ref` is a thought's or
+a tool's id, or `fork` for the note a fork starts with, `title` a tool's title,
+and `text` the message, a tool's summary or a plan's entries as `[x] entry` lines.
 """
 struct MessageRow
     kind::String

@@ -1287,7 +1287,8 @@ end
 # much as requested ones: the card shows what the worker does, so nobody has to
 # guess whether to act, wait, or look at a log.
 function run_auto_update!(w::Worker, target::Dict{String,String};
-                          immediate::Bool = false, gen::Int = lock(() -> w.update.gen, w.lock))
+                          immediate::Bool = false, gen::Int = lock(() -> w.update.gen, w.lock),
+                          julia::AbstractString = julia_bin(), restart = restart_worker!)
     config = w.config.update_config::Dict{String,Any}
     if immediate
         # "Update now": the server has checked that no turn is running here.
@@ -1324,6 +1325,15 @@ function run_auto_update!(w::Worker, target::Dict{String,String};
             sleep(1)
         end
     end
+    # juliaup deletes the Julia this worker runs on when it installs a newer one.
+    # Pkg then cannot start its helpers (zstd, git), so an install here would fail
+    # on every retry. The successor starts on the installed Julia, is offered the
+    # same build, and installs it.
+    if !isfile(julia)
+        @info "BonitoWorker: this worker's Julia is gone; restarting on the installed one before the update" julia
+        restart(w)
+        return nothing
+    end
     @info "BonitoWorker: updating to the server's worker build" rev=target["rev"] immediate
     report_update!(w, "installing")
     try
@@ -1345,6 +1355,12 @@ function run_auto_update!(w::Worker, target::Dict{String,String};
         return nothing
     end
     @info "BonitoWorker: update installed; starting replacement"
+    restart(w)
+    return nothing
+end
+
+# Ends this process in favour of a successor, which connects with the same id.
+function restart_worker!(w::Worker)
     report_update!(w, "restarting")
     # This process ends in a moment; the card should still learn why it went.
     flush(w.link; timeout = 5) ||

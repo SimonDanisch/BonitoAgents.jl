@@ -179,7 +179,7 @@ meter (tokens used of the window, percent, cost so far; it turns amber past
 three quarters and red past nine tenths), the model, permissions and effort
 pickers, and the agent provider. Everything you *do* to a chat lives in the
 **⋯ menu** next to them: *Review changes*, *Continue on* another worker,
-*Compact*, *Restart session*, *Rules* and *Debug BonitoAgents*. *Rules* edits the
+*Fork chat*, *Compact*, *Restart session*, *Rules* and *Debug BonitoAgents*. *Rules* edits the
 rules of every chat in this project folder and your own, and shows exactly what
 this chat's agent is told. Admins also find two
 switches there, both off by default: *Remote julia* (may this chat's agent run
@@ -212,6 +212,14 @@ ended · Reconnect** chip appears next to the title.
 - **Compact** (⋯ menu) asks the agent to summarize the conversation so far into
   a fresh context. The chat keeps every message; the summary shows as one
   collapsed line.
+- **Fork chat** (⋯ menu) opens a new chat in the same folder with a copy of this
+  chat's whole history, whose agent starts with an empty context. It knows that
+  there is a history and looks things up in it with `bt_history` when it needs
+  them. The fork keeps the agent, model, permissions and effort; what you switched
+  on for this chat's agent in the ⋯ menu (*Remote julia*, *Search other chats* and
+  so on) starts off again. This chat stays as it is, also in the middle of a turn,
+  and either one can be deleted without the other losing anything. Both agents work on
+  the same files.
 - **Sync with outside work** (⋯ menu) is for a session that was continued
   outside BonitoAgents (in the agent's own app, or on another server). It
   restarts the session and adds what the agent has after this chat's newest

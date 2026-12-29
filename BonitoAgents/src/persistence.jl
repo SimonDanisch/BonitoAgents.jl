@@ -152,7 +152,7 @@ message_row(msg::ThoughtMsg) =
 # Only a compaction that went through is history; a failed or cancelled one
 # changed nothing.
 message_row(msg::SummaryMsg) = msg.status == "completed" ? MessageRow("summary", msg.text) : nothing
-message_row(msg::NoteMsg) = MessageRow("note", msg.text)
+message_row(msg::NoteMsg) = MessageRow("note", msg.text; ref = msg.fork ? "fork" : "")
 message_row(msg::TodoListMsg) = MessageRow("plan",
     join(("[$(e.status == "completed" ? "x" : " ")] $(e.content)" for e in msg.entries), '\n'))
 function message_row(msg::ToolMsg)
@@ -191,7 +191,7 @@ history_msg(::Val{:thought}, row::MessageRow, ::ChatHistory, n::Int) =
     isempty(strip(row.text)) ? nothing : ThoughtMsg(row.ref, row.text)
 # A compaction: a centered separator line, not a user bubble.
 history_msg(::Val{:summary}, row::MessageRow, ::ChatHistory, n::Int) = SummaryMsg(row.text)
-history_msg(::Val{:note}, row::MessageRow, ::ChatHistory, n::Int) = NoteMsg(row.text)
+history_msg(::Val{:note}, row::MessageRow, ::ChatHistory, n::Int) = NoteMsg(row.text; fork = row.ref == "fork")
 function history_msg(::Val{:plan}, row::MessageRow, ::ChatHistory, n::Int)
     entries = PlanEntry[]
     for line in split(row.text, '\n')
