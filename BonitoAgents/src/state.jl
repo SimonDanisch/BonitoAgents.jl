@@ -1338,6 +1338,19 @@ end
 notify_projects!(s::ServerState) = timed(() -> safe_notify!(root_state(s).projects), s, :notify; signal = "projects")
 notify_workers!(s::ServerState)  = timed(() -> safe_notify!(root_state(s).workers), s, :notify; signal = "workers")
 
+# `title`, or with the first number ("title 2", "title 3") that none of the
+# owner's other open chats has. Under `s.lock`.
+function free_title(s::ServerState, p::ProjectInfo, title::AbstractString)
+    used = Set(q.title[] for q in values(s.projects[]) if
+               q.id != p.id && q.owner == p.owner && !q.dismissed)
+    title in used || return String(title)
+    n = 2
+    while "$title $n" in used
+        n += 1
+    end
+    return "$title $n"
+end
+
 # The one door into the projects table. Every project — created, imported,
 # copied, or loaded back from projects.json — enters through here, which is
 # where its title hook goes: a write to `p.title` from anywhere (first-prompt
@@ -1348,15 +1361,7 @@ function track_project!(s::ServerState, p::ProjectInfo; new_chat::Bool = false)
     isempty(p.owner) && (p.owner = acting_owner(s))
     @lock s.lock let
         if new_chat && p.title[] == default_title(p)
-            used = Set(q.title[] for q in values(s.projects[]) if
-                       q.id != p.id && q.owner == p.owner && !q.dismissed)
-            title = default_title(p)
-            suffix = 2
-            while title in used
-                title = "$(default_title(p)) $suffix"
-                suffix += 1
-            end
-            p.title[] = title
+            p.title[] = free_title(s, p, default_title(p))
         end
         s.projects[][p.id] = p
     end

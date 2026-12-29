@@ -449,8 +449,9 @@ function bring_up_project_session!(state::ServerState, p::ProjectInfo;
     # outside work" (`sync_outside_work!`).
     # A fresh chat binds eagerly too: its config pills (model, permission mode)
     # ride the `session/new` result, so lazy binding left "+ new thread" showing
-    # neither until the user had already sent something.
-    if isempty(shared(model).msgs_store)
+    # neither until the user had already sent something. A fork is one, with
+    # another chat's history above.
+    if isempty(shared(model).msgs_store) || unstarted_fork(model)
         Base.errormonitor(@async try
             restart_chat_session!(model)
         catch e
@@ -772,6 +773,59 @@ function continue_on!(state::ServerState, p::ProjectInfo, target_worker_id::Abst
     add_project!(state, new_p; new_chat = false)
     @info "chat continued on another worker" source = p.id new = new_id target = target_w.name carried
     return new_p
+end
+
+"""
+    fork_chat!(state, p) -> ProjectInfo
+
+"Fork chat": a NEW chat in `p`'s folder with a copy of `p`'s history and its
+settings, whose agent starts with an empty context. The history is a copy, so
+either chat can be deleted without the other losing anything. `p` is left
+alone, also while its agent is working: the copy ends at its newest message.
+
+What the user switched on for `p`'s agent beyond its own chat (dev mode, Remote
+julia, Chat messaging, Search other chats) stays off, as in every new chat.
+"Private history" is kept: the copy is as private as the original.
+"""
+function fork_chat!(state::ServerState, p::ProjectInfo)
+    app_of(state, p) === nothing || error("A chat that belongs to an app can't be forked.")
+    fork = ProjectInfo(string(uuid4())[1:8], p.name, p.worker_id, p.server_path, p.worker_path, now(UTC))
+    fork.owner = acting_owner(state)
+    fork.provider = p.provider
+    merge!(fork.desired_config, p.desired_config)
+    fork.history_private = p.history_private
+    # The two share the folder's copy on the server.
+    fork.backup_status = p.backup_status === :syncing ? :stale : p.backup_status
+    fork.last_sync_at = p.last_sync_at
+    history = ChatHistory(state.db, fork.id)
+    try
+        copy_chat!(ChatHistory(state.db, p.id), history)
+        append_message!(history, message_row(NoteMsg(
+            "Forked from “$(p.title[])”. The agent starts here with an empty context, " *
+            "and can look up what is above."; fork = true)))
+        @lock chat_icon_state(state, p).lock let icon = chat_icon_dir(state, p)
+            isdir(icon) && cp(icon, joinpath(mkpath(dirname(chat_icon_dir(state, fork))), "icon"))
+        end
+    catch
+        forget_chat!(history)
+        rm(joinpath(state.state_dir, "chats", fork.id); recursive = true, force = true)
+        rethrow()
+    end
+    @lock state.lock begin
+        fork.title[] = free_title(state, fork, fork_title(state, p))
+    end
+    add_project!(state, fork; new_chat = false)
+    @info "chat forked" source = p.id new = fork.id
+    return fork
+end
+
+# What a fork of `p` is called, before its number: `p`'s title, without the
+# number `p` has as a fork itself ("Review 2" is "Review"'s, and so is its fork).
+function fork_title(state::ServerState, p::ProjectInfo)
+    m = match(r"^(.+) \d+$", p.title[])
+    m === nothing && return p.title[]
+    stem = String(m.captures[1])
+    return any(q -> q.title[] == stem, values(state.projects[])) ? stem : p.title[]
 end
 
 """

@@ -24,6 +24,9 @@ pieces fit together.
   chat's agent is told. When you state a rule, the agent can propose it with
   `bt_rules`; it is kept only when you accept it on the card.
 
+- **Fork chat** in a chat's ⋯ menu: a new chat in the same folder with a copy of
+  the whole history and the same agent settings, whose agent starts with an empty
+  context and looks things up in the history when it needs them.
 - The sidebar has a search box: it finds chats by title (or folder), the open
   ones first, then every other one, the most recently used first: closed chats,
   chats never used, and the sessions the workers' scans found. A result opens
