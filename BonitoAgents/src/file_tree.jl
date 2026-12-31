@@ -140,7 +140,8 @@ end
 function tree_dir_row(path, name, depth, is_open)
     DOM.div(
         DOM.span(is_open ? "▾" : "▸"; class = "bt-tree-arrow"),
-        DOM.span(name; class = "bt-tree-label", title = name);
+        DOM.span(name; class = "bt-tree-label", title = name),
+        DOM.span("▦"; class = "bt-tree-explore", title = "Open in the file explorer");
         class = "bt-tree-row bt-tree-dir",
         style = "padding-left:$(6 + depth * 12)px",
         dataPath = path, dataDir = "true")
@@ -289,6 +290,8 @@ function Bonito.jsrender(session::Session, t::WorkerFileTree)
         if kind == "retry"
             fetch_dir!(path)
             bump()
+        elseif kind == "explore"
+            open_folder!(t.pane, t.state, worker_id, path)
         elseif kind == "retry-index"
             load_index!()
             bump()
@@ -387,7 +390,8 @@ function Bonito.jsrender(session::Session, t::WorkerFileTree)
                 document.body.appendChild(a); a.click(); a.remove();
                 return;
             }
-            $(clicked).notify((row.dataset.dir || 'false') + '\t' + (row.dataset.path || ''));
+            const kind = e.target.closest('.bt-tree-explore') ? 'explore' : row.dataset.dir || 'false';
+            $(clicked).notify(kind + '\t' + (row.dataset.path || ''));
         });
     }""")
     return Bonito.jsrender(session, root_node)

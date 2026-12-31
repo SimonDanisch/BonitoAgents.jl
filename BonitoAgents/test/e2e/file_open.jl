@@ -33,8 +33,7 @@ write(joinpath(OUTSIDE, "remote.jl"), "const REMOTE_FETCHED = 99\n")
 # An image: NOT a refusal any more — the file viewer opens it in an image panel.
 write(joinpath(CWD, "logo.png"),
       UInt8[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, fill(0x00, 64)...])
-# A directory: still un-openable, so it must TOAST rather than silently do
-# nothing (the #35 bug) — that's what's left of the open-guard's refusals.
+# A directory: opens as a tab with the file explorer.
 mkpath(joinpath(CWD, "subdir"))
 # The VideoEditor chat's agent wrote `Mantle/docs/examples.jl` for this file.
 const NESTED = joinpath(CWD, "dev", "Mantle", "docs", "examples.jl")
@@ -194,17 +193,26 @@ function run_suite(server)
                 "document.querySelector('$(panel_sel("logo.png")) .bt-file-editor-path').textContent.endsWith('logo.png')") == true
         end
 
-        @testset "a folder still refuses and opens no panel" begin
-            # The guard's remaining job: things that cannot be opened AT ALL.
-            # The refusal lands in the window's ONE progress card as an error —
-            # which, unlike the toast it replaced, does not expire on a timer.
+        @testset "a folder opens as a tab" begin
+            # What is in it, e2e:folders tests.
             TK.eval_js(server, open_file("subdir"))
-            @test TK.wait_for(server, "folder refusal shown in the progress card",
-                "[...document.querySelectorAll('.bt-prog-err .bt-prog-title')].some(t => (t.textContent||'').includes('subdir'))";
+            @test TK.wait_for(server, "the folder's tab",
+                "[...document.querySelectorAll('.bw-tab')].some(t => t.textContent.includes('subdir')) && " *
+                "!!document.querySelector('.bt-folder-tab')"; timeout = 15) == true
+            @test TK.eval_js(server, "!document.querySelector('.bt-prog-err')") == true
+        end
+
+        @testset "a file that isn't there is refused and opens no panel" begin
+            # The guard's remaining job: things that cannot be opened AT ALL.
+            # The refusal lands in the window's ONE progress card as an error,
+            # which does not expire on a timer.
+            TK.eval_js(server, open_file("nowhere.jl"))
+            @test TK.wait_for(server, "the refusal in the progress card",
+                "[...document.querySelectorAll('.bt-prog-err .bt-prog-title')].some(t => (t.textContent||'').includes('nowhere.jl'))";
                 timeout = 15) == true
             @test TK.eval_js(server,
-                "document.querySelectorAll('$(panel_sel("subdir"))').length") == 0
-            # A folder has nothing to download: no Download button on its card.
+                "document.querySelectorAll('$(panel_sel("nowhere.jl"))').length") == 0
+            # Nothing to download: no Download button on its card.
             @test TK.eval_js(server,
                 "document.querySelector('.bt-prog-err .bt-prog-download').offsetParent === null") == true
 
@@ -234,7 +242,7 @@ function run_suite(server)
                     document.execCommand = originalExec;
                 }
             })()""")
-            @test occursin("subdir", copied)
+            @test occursin("nowhere.jl", copied)
             @test TK.eval_js(server,
                 "document.querySelector('.bt-prog-err .bt-prog-copy').textContent") == "Copied"
         end

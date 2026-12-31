@@ -646,51 +646,63 @@ function share_app_content(state::ServerState, l::ShareLink, root::Bonito.Sessio
     end
 end
 
-share_bridge_key(prefix::AbstractString) = "share\0" * prefix
+# The connections of the server's own hosts, among the chats' (`state.eval_workers`).
+app_bridge_key(prefix::AbstractString) = "app\0" * prefix
+
+"""
+    open_app_file!(state, host, label, w, path, env_path) -> RemoteRef
+
+The app of the Julia file `path` on worker `w`, live: the server's `host` there
+(`SERVER_HOSTS`; `label` names it in the log) evaluates the file, again if it
+changed, and parks the value; the reference mounts it for a viewer.
+"""
+function open_app_file!(state::ServerState, host::String, label::String, w::WorkerInfo,
+                        path::AbstractString, env_path::AbstractString)
+    ws = ensure_eval_host!(state, host, label, w)
+    resp = host_rpc(state, ws, "share_app", Dict{String,Any}("path" => path, "env_path" => env_path);
+                    timeout = SHARE_APP_TIMEOUT_S)
+    eb = eval_bridge_for(state, app_bridge_key(String(resp["prefix"])))
+    eb === nothing && error("the app's live connection from $(w.name) is not up")
+    return RemoteRef(eb, String(resp["holder"]), "", false)
+end
 
 """
     share_app!(state, l) -> RemoteRef
 
-The app of link `l`, live: its worker's share host evaluates the file (again,
-if it changed) and parks the value; the reference mounts it for a viewer.
+The app of link `l`, live, from its worker's share host (`open_app_file!`).
 """
 function share_app!(state::ServerState, l::ShareLink)
     w = get(state.workers[], l.worker_id, nothing)
     (w === nothing || !isopen(w)) && error("the worker is offline")
-    ws = ensure_eval_host!(state, SHARES_PROJECT, "shared links", w)
-    resp = host_rpc(state, ws, "share_app", Dict{String,Any}("path" => l.path, "env_path" => l.env_path);
-                    timeout = SHARE_APP_TIMEOUT_S)
-    prefix = String(resp["prefix"])
-    eb = eval_bridge_for(state, share_bridge_key(prefix))
-    eb === nothing && error("the app's live connection from $(w.name) is not up")
-    reg = state.shares
-    lock(() -> (reg.bridges[prefix] = ShareBridge(w.worker_id, eb.asset_host)), reg.lock)
-    return RemoteRef(eb, String(resp["holder"]), "", false)
+    ref = open_app_file!(state, SHARES_PROJECT, "shared links", w, l.path, l.env_path)
+    eb = ref.bridge
+    @lock state.shares.lock (state.shares.bridges[eb.prefix] = ShareBridge(w.worker_id, eb.asset_host))
+    return ref
 end
 
-# A channel a worker's share host opened (`accept_worker_channel`): its control
-# channel, or one of its sessions' live-render bridges, filed by prefix so the
-# apps of several environments coexist.
-function accept_share_host_channel(state::ServerState, worker_id::String, ch::WorkerLink.LinkChannel,
-                                   header::AbstractDict)
+# A channel one of the server's own hosts on a worker opened
+# (`accept_worker_channel`): its control channel, or one of its sessions'
+# live-render bridges, filed by prefix so the apps of several environments coexist.
+function accept_server_host_channel(state::ServerState, worker_id::String, host::String,
+                                    ch::WorkerLink.LinkChannel, header::AbstractDict)
     get(header, "host", false) === true ||
-        return WorkerLink.abort(ch, "only a share host speaks for shared links")
+        return WorkerLink.abort(ch, "only an eval host speaks for the server's apps")
     kind = get(header, "kind", "")
     if kind == "mcp"
         accept_channel(ch)
-        serve_mcp_channel(state, MCPChannel(state, ch, SHARES_PROJECT, worker_id))
+        serve_mcp_channel(state, MCPChannel(state, ch, host, worker_id))
     elseif kind == "eval"
         prefix = String(get(header, "prefix", ""))
-        serve_eval_bridge(state, ch, share_bridge_key(prefix), prefix)
+        serve_eval_bridge(state, ch, app_bridge_key(prefix), prefix)
     else
-        WorkerLink.abort(ch, "a share host opens no '$(kind)' channels")
+        WorkerLink.abort(ch, "the server's hosts open no '$(kind)' channels")
     end
     return nothing
 end
 
 share_bridge_keys(state::ServerState, worker_id::AbstractString) =
     @lock state.shares.lock begin
-        [share_bridge_key(p) for (p, b) in state.shares.bridges if b.worker_id == worker_id]
+        [app_bridge_key(p) for (p, b) in state.shares.bridges if b.worker_id == worker_id]
     end
 
 """
@@ -755,6 +767,10 @@ function share_result!(state::ServerState, project_id::AbstractString, payload::
     notify(reg.links)
     return share_url(state, l)
 end
+
+const SharedLinkStyles = Bonito.Styles(
+    CSS(".bt-shared-url", "display" => "block", "padding" => "var(--bw-space-2) var(--bw-space-3)",
+        "font-size" => "var(--bw-font-size-sm)", "color" => "var(--bw-accent)", "overflow-wrap" => "anywhere"))
 
 const ShareControlStyles = Bonito.Styles(
     # Output controls also travel with detached results. Carry the shared
@@ -861,6 +877,38 @@ function dev_op(state::ServerState, ::Val{:share}, args::AbstractDict, caller::S
     return Dict{String,Any}("url" => share_url(state, l), "kind" => kind_label(share_kind(l.path)),
                             "path" => l.path, "title" => l.title, "env_path" => l.env_path,
                             "password" => !isempty(l.password_hash))
+end
+
+# The tool's card: the link, for as long as there is one.
+struct SharedLinkCard
+    state::ServerState
+    chat::String
+    link::ShareLink
+end
+
+function render_tool_content(state::ServerState, m::ShareToolMsg, content, project_id::AbstractString)
+    text = reply_text(content)
+    found = match(r"/s/([0-9a-f]{32})/", text)
+    link = found === nothing ? nothing : share_by_token(state, found[1])
+    link === nothing && return isempty(text) ? render_tool_parts(state, m, content, project_id) : CodeView(text; language = "plaintext")
+    return SharedLinkCard(state, String(project_id), link)
+end
+
+function Bonito.jsrender(session::Bonito.Session, c::SharedLinkCard)
+    l, url = c.link, share_url(c.state, c.link)
+    copy = DOM.button("Copy link"; type = "button", class = "bw-btn bw-btn-sm bw-btn-secondary", onclick = js"""event => {
+        const button = event.currentTarget;
+        const say = text => { button.textContent = text; setTimeout(() => button.textContent = 'Copy link', 1200); };
+        ($(COPY_TEXT_JS))($(url)).then(() => say('Copied'), () => say('Copy failed'));
+    }""")
+    pin = share_kind(l) isa AppShare ? PinMenu(c.state, c.chat, l.worker_id, l.path; l.env_path, l.title) : ()
+    return Bonito.jsrender(session, DOM.div(
+        SharedLinkStyles,
+        FileToolbar(l.title; metadata = "$(kind_label(share_kind(l))) · $(basename(l.path))",
+            actions = (pin, copy, DOM.a("Open"; href = url, target = "_blank", rel = "noopener noreferrer",
+                                        class = "bw-btn bw-btn-sm bt-share-open"))),
+        DOM.a(url; href = url, target = "_blank", rel = "noopener noreferrer", class = "bt-shared-url");
+        class = "bt-output-card bt-shared-link"))
 end
 
 # ── Settings ─────────────────────────────────────────────────────────────────

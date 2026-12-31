@@ -98,7 +98,7 @@ export TestServer, dev_server, add_worker!, drop_worker_connection!,
        sub_text, sub_tool,
        diff_block, text_block, image_block, error_reply, crash, end_turn,
        mcp_call, bt_eval, bt_continue,
-       open_browser, navigate, to_dashboard, new_chat, open_chat, open_discover!,
+       open_browser, navigate, to_dashboard, to_settings, open_new_project, new_chat, open_chat, open_discover!,
        send_message, switch_agent, set_window_size, emulate_phone, tap, swipe,
        click, click_until, click_text, set_input, wheel_into_view,
        exit_success,
@@ -588,17 +588,38 @@ ask_permission(question::AbstractString, options) = Dict("type" => "ask",
 
 """
     ask_question(message, choices) -> Dict
+    ask_question(questions) -> Dict
 
 Agent event: AskUserQuestion as claude-agent-acp sends it, a form elicitation
-(`elicitation/create`) with one single-select question over `choices`. The turn
-waits for the answer and then says it: `Answer: {"action":"accept","content":…}`.
+(`elicitation/create`): one single-select question over `choices`, or several
+`questions` as `(; header, question, choices, multi)`. A choice is its label or
+`label => description`. As in the adapter, every question has its own free-text
+field. The turn waits for the answer and then says it:
+`Answer: {"action":"accept","content":…}`.
 """
-ask_question(message::AbstractString, choices) = Dict("type" => "ask",
-    "method" => "elicitation/create",
-    "params" => Dict("mode" => "form", "message" => String(message),
-        "requestedSchema" => Dict("type" => "object", "properties" => Dict(
-            "question_0" => Dict("type" => "string", "title" => String(message),
-                "oneOf" => [Dict("const" => c, "title" => c) for c in choices])))))
+ask_question(message::AbstractString, choices) =
+    ask_form(message, [(; header = String(message), question = "", choices, multi = false)])
+ask_question(questions::AbstractVector) = ask_form("Please answer the following questions.", questions)
+
+ask_choice(label::AbstractString) = Dict("const" => label, "title" => label)
+ask_choice(choice::Pair) = merge(ask_choice(choice.first), Dict("description" => choice.second))
+
+function ask_form(message::AbstractString, questions)
+    properties = Dict{String,Any}()
+    for (i, q) in enumerate(questions)
+        field = Dict{String,Any}("title" => q.header)
+        isempty(q.question) || (field["description"] = q.question)
+        options = map(ask_choice, q.choices)
+        properties["question_$(i - 1)"] = merge(field, q.multi ?
+            Dict("type" => "array", "items" => Dict("anyOf" => options)) :
+            Dict("type" => "string", "oneOf" => options))
+        properties["question_$(i - 1)_custom"] = Dict("type" => "string", "title" => "Other",
+            "description" => "Type your own answer (optional).")
+    end
+    return Dict("type" => "ask", "method" => "elicitation/create",
+        "params" => Dict("mode" => "form", "message" => String(message),
+            "requestedSchema" => Dict("type" => "object", "properties" => properties)))
+end
 
 # Normalise whatever the agent function returned into a Vector{Dict}. The
 # convention is "missing `end` event = auto-append end_turn".
@@ -1525,7 +1546,12 @@ function wait_for(s::TestServer, label::AbstractString, predicate::AbstractStrin
     # (bounded detector intact). Only the bridge-timeout is swallowed; a real
     # eval/bridge error rethrows.
     poll = min(Float64(timeout), 5.0)
-    while time() - t0 < timeout
+    # The last look starts after the time is up: the server runs in this process,
+    # so compiling what a click needs can take all of `timeout`, with the page long
+    # as expected.
+    time_up = false
+    while !time_up
+        time_up = time() - t0 >= timeout
         v = try
             eval_js(s, code; timeout = poll)
         catch e
@@ -1533,7 +1559,7 @@ function wait_for(s::TestServer, label::AbstractString, predicate::AbstractStrin
             nothing
         end
         v in (false, nothing) || return v
-        sleep(interval)
+        time_up || sleep(interval)
     end
     shown = describe === nothing ? "" : " (the page showed: $(repr(eval_js(s, describe))))"
     error("wait_for timed out after $(timeout)s: $label$shown")
@@ -2194,7 +2220,7 @@ end
 
 "Share the (first) worker with exactly `groups` from its card, as its owner does."
 function share_worker_ui!(s::TestServer, groups::AbstractVector{<:AbstractString})
-    to_dashboard(s)
+    to_settings(s)
     picker = "document.querySelector('.bt-worker-cell .bt-worker-sharing .bt-group-pick')"
     wait_for(s, "the worker's sharing picker", "!!$(picker)"; timeout = 60)
     pick_groups!(s, picker, groups)
@@ -2400,9 +2426,35 @@ function worker_log_tail(s::TestServer; lines::Int = 40)
 end
 
 """
+    open_new_project(s; worker = "")
+
+On the dashboard: open the New project form for `worker` (by name; the first one
+online by default) with a click on its button in the top card.
+"""
+function open_new_project(s::TestServer; worker::AbstractString = "")
+    PICKER_PATH_VISIBLE = "[...document.querySelectorAll('.bt-picker-path')].some($VIS)"
+    # Find AND click in ONE evaluation: the workers' buttons are drawn again
+    # whenever a worker changes, so one confirmed a moment earlier can be swapped
+    # out before the click lands.
+    CHIP = """[...document.querySelectorAll('.bt-worker-chip')].find(b => b.checkVisibility() &&
+        $(isempty(worker) ? "true" : "b.textContent.trim() === $(json(String(worker)))"))"""
+    wait_for(s, "an online worker on the dashboard", "!!($CHIP)"; timeout = 30)
+    # A click opens the form and never closes it, so repeating it is safe: the
+    # first one can land before the page has wired its handler.
+    for _ in 1:5
+        eval_js(s, "(() => { const b = $CHIP; if (!b) return false; b.click(); return true; })()")
+        for _ in 1:30
+            eval_js(s, PICKER_PATH_VISIBLE) === true && return nothing
+            sleep(0.2)
+        end
+    end
+    error("could not open the dashboard's New project form")
+end
+
+"""
     new_chat(s; cwd = mktempdir(), title = "") -> String
 
-Create a fresh chat the way a user does: on a worker card, "+ Project", type
+Create a fresh chat the way a user does: on the dashboard, click the worker, type
 `cwd` into the folder picker's single path field, and hit Create. Blocks until
 the chat view is open. Returns the new chat's project id. `title` is accepted
 but unused (the picker names a project after its folder's basename).
@@ -2411,56 +2463,14 @@ function new_chat(s::TestServer; cwd::AbstractString = mktempdir(),
                                    title::AbstractString = "",
                                    worker::AbstractString = "")
     # `title` is accepted for call-site compatibility but no longer drives the
-    # UI: the per-worker picker has no Name field, so a project is named after
-    # its folder's basename (dashboard.jl `project_name_from_path`, via the
-    # card's Create → `do_import`). The suite keys on the returned project id,
-    # not the sidebar title, so this is safe. `cwd` is the folder the chat is
-    # created from. `worker` names the card to press "+ Project" on; with two
-    # workers up the cards follow the worker list's order (a Dict), so a test
-    # that needs the chat on a particular worker must say which.
+    # UI: the picker has no Name field, so a project is named after its folder's
+    # basename (dashboard.jl `project_name_from_path`). The suite keys on the
+    # returned project id, not the sidebar title, so this is safe. `cwd` is the
+    # folder the chat is created from. `worker` names the worker to create it on;
+    # with two workers up a test that needs the chat on a particular one must say
+    # which.
     to_dashboard(s)
-    # Wait for a worker card to be on screen. Its "+ Project" toggle is the only
-    # create path now (the dashboard's global "+ New project" form is gone).
-    CARD_BTN_JS = """[...document.querySelectorAll('button')].some(b =>
-        b.checkVisibility() && (b.innerText || '').trim() === '+ Project')"""
-    PICKER_PATH_VISIBLE = "[...document.querySelectorAll('.bt-picker-path')].some($VIS)"
-    wait_for(s, "worker card on screen", CARD_BTN_JS; timeout = 30)
-    # "+ Project" is a TOGGLE (`picker_state` flips between this worker and ""),
-    # so it must NOT go through `click_text_until`: that re-clicks blind on a
-    # fixed interval and flips the form straight back shut. Check first, click a
-    # single time, and only retry if nothing opened — which still covers the
-    # cold-mount race where Bonito wires the handler after the first synthetic
-    # click lands. Generous timeout: the FIRST new_chat against a fresh server
-    # also compiles the whole folder-picker UI server-side.
-    # Find AND click in ONE evaluation, rather than via `click_text`. `click_text`
-    # re-queries the DOM after its own visibility check, and the dashboard's
-    # worker cards are a KeyedList that re-renders whenever `state.projects`
-    # notifies — so a button confirmed a moment earlier can be swapped out before
-    # the click lands. That gap is what made `new_chat` throw "no visible button
-    # labelled +Project" when called right after another chat was created (seen
-    # in `e2e:header_collapse`, which does exactly that between testsets).
-    CLICK_CARD_BTN_JS = """(() => {
-        const cards = [...document.querySelectorAll('.bt-card')].filter(c =>
-            $(isempty(worker) ? "true" : "(c.querySelector('input.bt-card-name')?.value || '').trim() === $(json(String(worker)))"));
-        const b = cards.flatMap(c => [...c.querySelectorAll('button')]).find(b =>
-            b.checkVisibility() && (b.innerText || '').trim() === '+ Project');
-        if (!b) return false; b.click(); return true; })()"""
-    opened = false
-    for _ in 1:5
-        eval_js(s, PICKER_PATH_VISIBLE) === true && (opened = true; break)
-        if eval_js(s, CLICK_CARD_BTN_JS) !== true
-            sleep(0.5)      # mid-re-render — the next pass re-finds the fresh node
-            continue
-        end
-        # Poll for ~6s before re-clicking: a slow first open must not be toggled
-        # shut by a second blind click (the toggle race `open_card_picker!` pins).
-        for _ in 1:30
-            eval_js(s, PICKER_PATH_VISIBLE) === true && (opened = true; break)
-            sleep(0.2)
-        end
-        opened && break
-    end
-    opened || error("new_chat: could not open a worker card's folder picker")
+    open_new_project(s; worker)
     # The path field IS the selection — the one editable text field. Set it to
     # `cwd`; there is no "Choose"/breadcrumb to commit through. A path that
     # doesn't exist yet is created on the worker at Create time (`ensure_dir`),
@@ -2717,10 +2727,11 @@ end
 """
     open_discover!(s::TestServer; timeout = 15)
 
-Open every worker's "projects" list and every folder in it, and wait for the session
-rows: they're built when they're opened.
+In Settings: open every worker's "projects" list and every folder in it, and wait for
+the session rows: they're built when they're opened.
 """
 function open_discover!(s::TestServer; timeout::Real = 15)
+    to_settings(s)
     wait_for(s, "rows in the discover list", """(() => {
         document.querySelectorAll('details.bt-discover-panel, details.bt-group').forEach(d => d.open = true);
         return document.querySelector('.bt-session-row') !== null;

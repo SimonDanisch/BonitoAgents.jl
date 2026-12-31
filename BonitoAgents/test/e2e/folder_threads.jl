@@ -84,10 +84,9 @@ function run_suite(server)
     pid = TK.new_chat(server; title = "RunningChat")
     TK.send_message(server, "first message")
 
-    # Persist the discover scan, then return to the dashboard where the tree +
-    # the active-chats sidebar both live.
+    # Persist the discover scan, then go to Settings where the worker's tree is.
     seeded = seed_discovered!(server, wid)
-    TK.to_dashboard(server)
+    TK.to_settings(server)
 
     @testset "folder→threads browser + active chats (UI)" begin
         @testset "active-chats sidebar lists the running chat" begin

@@ -514,14 +514,16 @@ class BonitoChat {
         this.container = container;
         this.Collapsible = Collapsible;
         this.projectVisible = container.closest('.bt-chatpane')?.getAttribute('aria-hidden') !== 'true';
-        this.workspacePanel = container.closest('.bw-ws-panel');
-        this.workspaceVisible = this.workspacePanel?.dataset.bwVisible !== 'false';
+        this.workspacePanels = [];
+        for(let p = container.closest('.bw-ws-panel'); p; p = p.parentElement.closest('.bw-ws-panel'))this.workspacePanels.push(p);
+        const shown = ()=>this.workspacePanels.every((p)=>p.dataset.bwVisible !== 'false');
+        this.workspaceVisible = shown();
         this.paneVisible = this.projectVisible && this.workspaceVisible;
         this.onWorkspaceVisibility = (e)=>{
-            this.workspaceVisible = e.detail;
+            this.workspaceVisible = e.detail && shown();
             this.updateVisibility();
         };
-        this.workspacePanel?.addEventListener('bw-panel-visibility', this.onWorkspaceVisibility);
+        for (const p of this.workspacePanels)p.addEventListener('bw-panel-visibility', this.onWorkspaceVisibility);
         this.showRestoreRaf = 0;
         this.showRestoreTimers = [];
         this.comm = comm;
@@ -922,7 +924,7 @@ class BonitoChat {
     }
     destroy() {
         this.destroyed = true;
-        this.workspacePanel?.removeEventListener('bw-panel-visibility', this.onWorkspaceVisibility);
+        for (const p of this.workspacePanels)p.removeEventListener('bw-panel-visibility', this.onWorkspaceVisibility);
         this.cancelShowRestore();
         CODE_OBSERVERS.get(this.container)?.disconnect();
         CODE_OBSERVERS.delete(this.container);
@@ -1883,112 +1885,128 @@ class BonitoChat {
         return card;
     }
     questionCard(msg) {
-        const card = document.createElement('div');
-        card.className = 'bt-permission-card bt-question-card';
+        const el = (tag, cls, text)=>{
+            const e = document.createElement(tag);
+            e.className = cls;
+            if (text) e.textContent = text;
+            return e;
+        };
+        const card = el('div', 'bt-permission-card bt-question-card');
         card.dataset.permKey = msg.key;
-        const q = document.createElement('div');
-        q.className = 'bt-permission-question bt-question-prompt';
-        const icon = document.createElement('span');
-        icon.className = 'bt-question-icon';
-        icon.textContent = '?';
+        const icon = el('span', 'bt-question-icon', '?');
         icon.setAttribute('aria-hidden', 'true');
-        const qtext = document.createElement('span');
-        qtext.textContent = msg.message || 'The agent has a question';
-        q.appendChild(icon);
-        q.appendChild(qtext);
-        card.appendChild(q);
-        const selects = msg.fields.filter((f)=>f.kind === 'select' || f.kind === 'multiselect');
-        const texts = msg.fields.filter((f)=>f.kind === 'text');
-        const instant = selects.length === 1 && selects[0].kind === 'select';
-        const chosen = {};
-        const submit = ()=>{
+        const prompt = el('div', 'bt-permission-question bt-question-prompt');
+        prompt.append(icon, el('span', '', msg.message || 'The agent has a question'));
+        card.append(prompt);
+        const instant = msg.fields.length === 1 && msg.fields[0].kind === 'select';
+        const blocks = msg.fields.map((f)=>({
+                f,
+                picks: new Set(),
+                input: null
+            }));
+        const answered = (b)=>b.picks.size > 0 || !!b.input?.value.trim();
+        const close = (content)=>{
             if (card.classList.contains('bt-perm-answered')) return;
             card.classList.add('bt-perm-answered');
-            const content = {};
-            for (const [k, v] of Object.entries(chosen)){
-                content[k] = v instanceof Set ? [
-                    ...v
-                ] : v;
-            }
-            for (const inp of card.querySelectorAll('input.bt-question-text')){
-                if (inp.value.trim() !== '') content[inp.dataset.fieldKey] = inp.value;
-            }
-            card.querySelectorAll('button, input').forEach((el)=>el.disabled = true);
+            card.querySelectorAll('button, input').forEach((e)=>e.disabled = true);
             this.answerAsk(msg.key, content);
         };
-        const skip = ()=>{
-            if (card.classList.contains('bt-perm-answered')) return;
-            card.classList.add('bt-perm-answered');
-            card.querySelectorAll('button, input').forEach((el)=>el.disabled = true);
-            this.answerAsk(msg.key, null);
+        const submit = ()=>{
+            const content = {};
+            for (const { f , picks , input  } of blocks){
+                if (f.kind === 'multiselect' && picks.size) content[f.key] = [
+                    ...picks
+                ];
+                if (f.kind === 'select' && picks.size) content[f.key] = [
+                    ...picks
+                ][0];
+                if (input?.value.trim()) content[input.dataset.fieldKey] = input.value;
+            }
+            close(content);
         };
-        for (const f of selects){
-            if ((f.title || f.description) && !instant) {
-                const lbl = document.createElement('div');
-                lbl.className = 'bt-question-field-label';
-                lbl.textContent = f.title ? `${f.title}${f.description ? ' — ' + f.description : ''}` : f.description;
-                card.appendChild(lbl);
-            }
-            const row = document.createElement('div');
-            row.className = 'bt-permission-options';
-            for (const opt of f.options || []){
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'bt-permission-btn';
-                btn.textContent = opt.label || opt.value;
-                btn.addEventListener('click', ()=>{
-                    if (card.classList.contains('bt-perm-answered')) return;
-                    if (f.kind === 'multiselect') {
-                        if (!(chosen[f.key] instanceof Set)) chosen[f.key] = new Set();
-                        if (chosen[f.key].has(opt.value)) {
-                            chosen[f.key].delete(opt.value);
-                            btn.classList.remove('bt-perm-chosen');
-                        } else {
-                            chosen[f.key].add(opt.value);
-                            btn.classList.add('bt-perm-chosen');
-                        }
-                    } else {
-                        chosen[f.key] = opt.value;
-                        row.querySelectorAll('button').forEach((b)=>b.classList.remove('bt-perm-chosen'));
-                        btn.classList.add('bt-perm-chosen');
-                        if (instant) submit();
-                    }
-                });
-                row.appendChild(btn);
-            }
-            card.appendChild(row);
-        }
-        for (const f of texts){
-            const inp = document.createElement('input');
-            inp.type = 'text';
-            inp.className = 'bt-question-text';
-            inp.dataset.fieldKey = f.key;
-            inp.placeholder = f.title || 'Other…';
-            if (f.description) inp.title = f.description;
-            inp.addEventListener('keydown', (e)=>{
-                if (e.key === 'Enter') submit();
+        const enter = ()=>{
+            const next = blocks.find((b)=>!answered(b));
+            if (!next) return submit();
+            (next.input || next.el.querySelector('button')).focus();
+            next.el.scrollIntoView({
+                block: 'nearest'
             });
-            card.appendChild(inp);
+        };
+        for (const b of blocks){
+            const f = b.f;
+            b.el = el('div', 'bt-question-field');
+            if (!instant && (f.title || f.description)) {
+                const head = el('div', 'bt-question-head');
+                if (f.title) head.append(el('span', 'bt-question-tag', f.title));
+                if (f.description) head.append(el('span', 'bt-question-ask', f.description));
+                b.el.append(head);
+            }
+            if (f.kind !== 'text') b.el.append(this.questionOptions(b, instant ? submit : null));
+            const key = f.kind === 'text' ? f.key : f.other;
+            if (key) {
+                b.input = el('input', 'bt-question-text');
+                b.input.type = 'text';
+                b.input.dataset.fieldKey = key;
+                b.input.placeholder = f.kind === 'text' ? '' : f.kind === 'select' ? 'Your own answer, or a note on your choice' : 'Add your own answer';
+                b.input.setAttribute('aria-label', b.input.placeholder || f.title || f.description);
+                b.input.addEventListener('keydown', (e)=>{
+                    if (e.key === 'Enter' && !e.isComposing) enter();
+                });
+                b.el.append(b.input);
+            }
+            card.append(b.el);
         }
-        const actions = document.createElement('div');
-        actions.className = 'bt-permission-actions';
-        if (!instant || texts.length > 0) {
-            const answer = document.createElement('button');
-            answer.type = 'button';
-            answer.className = 'bt-permission-btn bt-perm-allow';
-            answer.textContent = 'Answer';
-            answer.addEventListener('click', submit);
-            actions.appendChild(answer);
+        const actions = el('div', 'bt-permission-actions');
+        const skip = el('button', 'bt-permission-btn bt-question-skip', 'Skip');
+        skip.type = 'button';
+        skip.title = 'Skip: let the agent decide on its own';
+        skip.addEventListener('click', ()=>close(null));
+        actions.append(skip);
+        if (!instant || blocks[0].input) {
+            const send = el('button', 'bt-permission-btn bt-perm-allow', 'Answer');
+            send.type = 'button';
+            send.addEventListener('click', submit);
+            actions.append(send);
         }
-        const skipBtn = document.createElement('button');
-        skipBtn.type = 'button';
-        skipBtn.className = 'bt-permission-btn bt-question-skip';
-        skipBtn.textContent = 'Skip';
-        skipBtn.title = 'Skip — let the agent decide on its own';
-        skipBtn.addEventListener('click', skip);
-        actions.appendChild(skipBtn);
-        card.appendChild(actions);
+        card.append(actions);
         return card;
+    }
+    questionOptions({ f , picks  }, picked) {
+        const row = document.createElement('div');
+        const list = f.options.some((o)=>o.description);
+        row.className = 'bt-permission-options' + (list ? ' bt-question-list' : '');
+        const buttons = f.options.map((opt)=>{
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'bt-permission-btn';
+            const label = document.createElement('span');
+            label.className = 'bt-question-label';
+            label.textContent = opt.label || opt.value;
+            btn.append(label);
+            if (opt.description) {
+                const what = document.createElement('span');
+                what.className = 'bt-question-what';
+                what.textContent = opt.description;
+                btn.append(what);
+            }
+            btn.addEventListener('click', ()=>{
+                const had = picks.has(opt.value);
+                if (f.kind === 'select') picks.clear();
+                if (had) picks.delete(opt.value);
+                else picks.add(opt.value);
+                show();
+                if (!had && picked) picked();
+            });
+            row.append(btn);
+            return btn;
+        });
+        const show = ()=>buttons.forEach((btn, i)=>{
+                const on = picks.has(f.options[i].value);
+                btn.classList.toggle('bt-perm-chosen', on);
+                btn.setAttribute('aria-pressed', on);
+            });
+        show();
+        return row;
     }
     promptCard(p) {
         const el = (tag, cls, text)=>{

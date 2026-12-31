@@ -12,8 +12,8 @@ isdefined(@__MODULE__, :TestKit) || include(joinpath(@__DIR__, "..", "testkit", 
 using .TestKit
 const TK = TestKit
 
-# Predicate: the "N /M workers online" header has exactly `n` online.
-online_is(n) = "(() => { const m = document.body.innerText.match(/(\\d+)\\s*\\/\\s*(\\d+)\\s*workers online/); return m && parseInt(m[1]) === $(n); })()"
+# Predicate: the dashboard shows exactly `n` workers online, a button each.
+online_is(n) = "document.querySelectorAll('.bt-worker-chip').length === $(n)"
 
 agent_script(_p) = [TK.text("hi")]
 

@@ -67,13 +67,35 @@ enumerates.
 
 - **Apps** are permanent parts of the server with a chat of their own: the app
   lays out its chat's pane (from the chat's own widgets) and can add MCP tools to
-  every chat's agent. The dashboard shows them as tiles with their logos and the
+  every chat's agent. The Apps widget shows them as tiles with their logos and the
   details on hover; the first click sets one up in a dialog (the worker its chat
   runs on), later clicks open it. Pinned at the top of the sidebar.
-- **To-do app**: one list for the whole server, pinned above its chat. Any
-  chat's agent can list, add and check off items (`todo_done` records which chat
-  and why). **Start chat** has the app chat's agent pick the project folder for
+- **To-do app**: one list for the whole server, next to its chat. To-dos nest,
+  have a priority and details, and can be dragged around. A chat's agent keeps
+  its to-dos below the chat's own entry and changes nothing else. **Triage**
+  collects what needs a decision, with the app chat's agent making suggestions
+  the user accepts, and finished items go to a searchable archive. **Start
+  chat** has the app chat's agent pick the project folder for
   an item and start a chat there that knows which item it works on.
+- **Breaks app**: plans the day with work hours, lunch and regular breaks on a
+  timeline, by hand or with its chat. During a break every window is blocked by a
+  cat on the keyboard, while agents go on; petting it five times skips the break,
+  three fish put it off for five minutes. Optional screensavers.
+
+## Dashboard & widgets
+
+- **Dashboard**: the workers with **New project** and **From GitHub** in one
+  strip, and below it a card of widgets that each person arranges by dragging
+  (tabs, splits, sizes). Managing workers is in Settings.
+- **Widgets**: recent chats, the app tiles, those the server's apps offer
+  (To-dos, Today's breaks), and any Julia file whose value is a Bonito app. Each
+  is on the dashboard, in the sidebar with a page of its own, or next to a chat,
+  saved per account on the server.
+- **Pinned apps** (**Pin** on a `bt_share` card or in the file view) run in a
+  Julia process of their own on the worker. They start on first sight, go on
+  without a browser, and start again when the worker comes back, the process died
+  or the file changed. Errors show in the widget, with growing pauses between
+  tries.
 
 ## Agents & providers
 
@@ -176,6 +198,10 @@ enumerates.
   never served stale; re-activating an open panel refreshes a clean buffer and
   never clobbers unsaved edits.
 - File paths in tool pills and search hits are clickable and open in the viewer.
+- **Folders** open in the file explorer of BonitoFiles: thumbnails of pictures,
+  videos, PDFs and 3D models, preview, search and file operations. From an agent's
+  `bt_show`, the file tree or a path in the chat, as a card, a tab or a pinned
+  widget. Workers install it by themselves.
 - **Change review tab**: the project's git diff (including files the agent
   created) with a comment affordance on every line, in two modes. *Ask* sends
   the question to the chat immediately with the code context attached, and
@@ -211,7 +237,8 @@ enumerates.
   images, and a `full_output` bypass. The agent gets ANSI-stripped text; the
   chat gets the full value over the bridge.
 - `bt_show`: render worker-side files (images, video, text, notebooks, 3D
-  geometry) into the chat, through the same renderers the file viewer uses.
+  geometry) into the chat, through the same renderers the file viewer uses. A
+  folder shows its files as thumbnails.
 - `bt_sync_folder`: push a folder to another worker, or retrieve one with
   `direction="pull"`, through the server's existing connections. Optional
   `paths` batches selected files and recursive subfolders in one call. Repeated
@@ -254,7 +281,7 @@ enumerates.
   server share, or its own gate);
   admins invite people by link and manage accounts and groups on the Settings
   page (one-shot account actions in each row's ⋯ menu), and issue or revoke
-  worker credentials on the dashboard; members see what they own plus workers
+  worker credentials there; members see what they own plus workers
   shared with their groups. Passkeys first: an invite or setup link makes one in
   a single step, the account card lists, adds and removes them (through
   Authelia's API, on our own pages); a password and a server-registered

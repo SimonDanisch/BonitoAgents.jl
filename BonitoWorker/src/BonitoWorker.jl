@@ -23,6 +23,7 @@ include("replay_tail.jl")
 include("worker.jl")
 include("processes.jl")
 include("file_watch.jl")
+include("files_env.jl")
 import Pkg
 
 # ── The control-WS wire ─────────────────────────────────────────────────────

@@ -812,6 +812,14 @@ path_span(path::AbstractString; class::AbstractString, title = path) =
 path_span(path::Observable; class::AbstractString) =
     DOM.span(DOM.span(path; class = "bt-path-ltr"); class = class)
 
+# A chat's Julia file can be an app: Pin makes it a widget.
+function pin_control(p::FilePanel)
+    file = p.view.file
+    chat = get(file.state.projects[], file.project_id, nothing)
+    (chat === nothing || !(share_kind(p.worker_path) isa AppShare)) && return ()
+    return PinMenu(file.state, chat.id, chat.worker_id, p.worker_path)
+end
+
 function file_panel_header(session::Session, p::FilePanel)
     size_txt = p.size_bytes < 0 ? "" : format_bytes(p.size_bytes)
     toggle = has_rendered_view(p) && p.editor !== nothing ?
@@ -831,6 +839,7 @@ function file_panel_header(session::Session, p::FilePanel)
         progress=ChatProgress(p.view.file.state, p.view.file.project_id)) do
         share_project_file!(p.view.file.state,p.view.file.project_id,p.worker_path)
     end
+    pin = pin_control(p)
     items=Any[fv_action_btn("copy","Copy path","Copy the worker path"),
         fv_action_btn("download","Download","Download to this computer"),
         fv_action_btn("reload","Reload","Reload from the worker")]
@@ -839,7 +848,7 @@ function file_panel_header(session::Session, p::FilePanel)
         path_span(p.worker_path;class="bt-file-editor-path bt-fv-path");
         metadata=(DOM.span(kind_label(p.kind);class="bt-fv-badge"),
             DOM.span(size_txt;class="bt-fv-size"),DOM.span("";class="bt-fv-dims")),
-        actions=(DOM.span(status;class="bt-file-editor-status bt-fv-status"),toggle,share,
+        actions=(DOM.span(status;class="bt-file-editor-status bt-fv-status"),toggle,pin,share,
             Menu(items;title="File actions"),save_btn),
         class="bt-file-editor-header bt-fv-header")
 end

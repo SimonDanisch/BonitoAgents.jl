@@ -42,7 +42,7 @@
             TK.open_browser(server)
             state = server.h.state
             # The chat is created while the dev worker is the ONLY worker (which
-            # card `new_chat` presses "+ Project" on follows the worker list's
+            # worker `new_chat` picks follows the worker list's
             # order); worker B is spawned afterwards and shows up in the menu.
             cwd = mktempdir()
             write(joinpath(cwd, "README.md"), "a real chat that goes on elsewhere\n")

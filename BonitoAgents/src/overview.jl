@@ -124,9 +124,8 @@ const OverviewStyles = Bonito.Styles(
         "width" => "100%"),
     CSS(".bt-ov-grid",
         "display" => "grid",
-        "grid-template-columns" => "repeat(auto-fill, minmax(230px, 1fr))",
-        "gap" => "12px",
-        "margin-top" => "10px"),
+        "grid-template-columns" => "repeat(auto-fill, minmax(min(100%, 270px), 1fr))",
+        "gap" => "8px"),
     CSS(".bt-ov-card",
         "background" => "var(--bw-bg-panel)",
         "border" => "1px solid var(--bw-border)",
@@ -134,27 +133,27 @@ const OverviewStyles = Bonito.Styles(
         "overflow" => "hidden",
         "cursor" => "pointer",
         "position" => "relative",
-        "display" => "flex", "flex-direction" => "column",
+        "display" => "flex",
         "transition" => "border-color 120ms ease, box-shadow 120ms ease"),
     CSS(".bt-ov-card:hover",
         "border-color" => "var(--bw-border-strong)",
         "box-shadow" => "var(--bw-shadow-sm)"),
-    # Thumb strip: fixed height so the grid rows stay even; the image covers.
-    # The no-image placeholder centers the project icon on a soft surface.
+    # The picture at the left, as high as the card and covering it. Without one,
+    # the project icon on a soft surface.
     CSS(".bt-ov-thumb",
-        "height" => "96px", "flex-shrink" => "0",
+        "width" => "76px", "min-height" => "76px", "flex-shrink" => "0", "position" => "relative",
         "background" => "var(--bw-bg-subtle)",
         "display" => "flex", "align-items" => "center", "justify-content" => "center",
         "overflow" => "hidden"),
     CSS(".bt-ov-thumb img.bt-ov-img",
-        "width" => "100%", "height" => "100%", "object-fit" => "cover",
-        "display" => "block"),
+        "position" => "absolute", "inset" => "0", "width" => "100%", "height" => "100%",
+        "object-fit" => "cover", "display" => "block"),
     CSS(".bt-ov-thumb img.bt-ov-logo",
-        "width" => "56px", "height" => "56px", "border-radius" => "12px", "display" => "block"),
+        "width" => "44px", "height" => "44px", "border-radius" => "10px", "display" => "block"),
     CSS(".bt-ov-body",
-        "padding" => "9px 11px 10px",
-        "display" => "flex", "flex-direction" => "column", "gap" => "5px",
-        "min-width" => "0"),
+        "padding" => "8px 11px",
+        "display" => "flex", "flex-direction" => "column", "gap" => "2px",
+        "flex" => "1 1 0", "min-width" => "0"),
     CSS(".bt-ov-title-row",
         "display" => "flex", "align-items" => "center", "gap" => "6px",
         "min-width" => "0"),
@@ -194,8 +193,7 @@ const OverviewStyles = Bonito.Styles(
     CSS(".bt-ov-card:hover .bt-ov-delete, .bt-ov-delete:focus-visible", "opacity" => "1"),
     CSS("@media (hover: none)", CSS(".bt-ov-delete", "opacity" => "1")),
     CSS(".bt-ov-empty",
-        "font-size" => "var(--bw-font-size-sm)", "color" => "var(--bw-text-muted)",
-        "padding" => "6px 0"),
+        "font-size" => "var(--bw-font-size-ui)", "color" => "var(--bw-text-muted)"),
 )
 
 function overview_card_dom(state::ServerState, c::ChatCardData; deletable::Bool = false)
@@ -249,7 +247,7 @@ function recent_chats_dom(session::Bonito.Session, state::ServerState,
                           current_view::Union{Observable{String},Nothing}; progress = nothing)
     grid = map(state.chat_signal, state.turn_signal, state.projects) do _, _turn, _projects
         cards = page_phase(() -> recent_chat_cards(state), :overview_cards)
-        isempty(cards) && return DOM.div("No chats yet — create a project below.";
+        isempty(cards) && return DOM.div("No chats yet. Start one with New project.";
                                           class = "bt-ov-empty")
         DOM.div((overview_card_dom(state, c; deletable = current_view !== nothing) for c in cards);
                 class = "bt-ov-grid")

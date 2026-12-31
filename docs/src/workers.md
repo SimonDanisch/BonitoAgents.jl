@@ -7,9 +7,9 @@ for existing sessions.
 
 ## Adding a machine
 
-Click **Add worker** on the dashboard and run the command it shows on the new
-machine. The command carries the machine's credential, which is shown only
-once:
+On the dashboard, open **Add a worker with a new token**, click **Add worker** and
+run the command it shows on the new machine. The command carries the machine's
+credential, which is shown only once:
 
 ```bash
 # Linux / macOS
@@ -37,13 +37,20 @@ and updates them while no chat runs there. Admins set those versions under
 machine's user: for Claude Code, install it and run `claude` once. The installer
 notes when Claude Code was never used on the machine.
 
+The file explorer that shows [Folders](@ref) installs the same way: into a Julia
+environment of its own (`files-env` next to the worker's config), in the
+background after the worker connects, and again when an update brings another
+version. What happened is in `files-env.log` there. FFmpeg and Poppler, for the
+thumbnails of videos and PDFs, are downloaded only when the first one is needed
+and the machine has none. The explorer does not run on Windows workers yet.
+
 To update, run the command again without the credential: the machine keeps the
 one it has, moves to the server's current revision and restarts the service.
 
 ## Identity and renames
 
 A machine registers under a persistent `worker_id`. The display name defaults
-to something like `simon-a1b2` and can be renamed in its dashboard card; the
+to something like `simon-a1b2` and can be renamed in Settings → Workers; the
 rename sticks across reconnects because the server remembers it, not the
 worker. Projects are attached to the worker id, so reinstalling the worker
 keeps every project reachable.
@@ -141,8 +148,8 @@ Keep these files when reinstalling: existing chats refer to this identity.
 If both copies are missing from an existing installation, startup reports an
 error instead of silently registering a different worker.
 
-Each worker card on the dashboard shows its status dot, lets you rename it,
-and offers *Rescan* to refresh the discovered-sessions list. The `worker.log`
+Settings → Workers has a card for each worker. It shows its status dot, lets you
+rename it, and offers *Rescan* to refresh the discovered-sessions list. The `worker.log`
 lives next to the worker config (a Julia scratchspace by default; the exact
 path is printed at install time, and `BONITOAGENTS_CONFIG_DIR` overrides it).
 Removing a machine is `systemctl --user disable --now bonito-worker` plus

@@ -58,8 +58,9 @@ function julia_show_handler(args::AbstractDict)
         "content" => [Dict("type" => "text", "text" => "error: missing `path`")],
         "isError" => true,
     )
+    isdir(path) && return show_folder(abspath(path))
     isfile(path) || return Dict{String,Any}(
-        "content" => [Dict("type" => "text", "text" => "error: not a file: $path")],
+        "content" => [Dict("type" => "text", "text" => "error: no such file or folder: $path")],
         "isError" => true,
     )
     # Persist the location as the tool sees it now. A later chat view may have
@@ -74,8 +75,21 @@ function julia_show_handler(args::AbstractDict)
     )
 end
 
+# A folder: the chat shows it with the file explorer of its worker.
+function show_folder(path::AbstractString)
+    n = try
+        length(readdir(path))
+    catch e
+        e isa Base.IOError || rethrow()
+        return Dict{String,Any}("content" => [Dict("type" => "text", "text" => "error: " * sprint(showerror, e))],
+                                "isError" => true)
+    end
+    text = "shown: $path (inode/directory, $n item$(n == 1 ? "" : "s"))"
+    return Dict{String,Any}("content" => [Dict("type" => "text", "text" => text)], "isError" => false)
+end
+
 const SHOW_DESCRIPTION = """
-Display a file from the worker's disk in the chat as a collapsible preview.
+Display a file or a folder from the worker's disk in the chat as a collapsible preview.
 
 Trivial: just hand it a path, and a `title` saying what it shows ("Loss after
 200 epochs", "Rendered frame 144"): the card wears it, with the file's name and
@@ -94,6 +108,11 @@ viewer the user gets when they open the file in a tab:
   • pdf · html                                      → the rendered document (sandboxed)
   • source / text / unknown / extensionless         → Monaco, syntax-highlighted
   • binary                                          → a hex + ASCII dump of the head
+  • a folder                                        → a file explorer on it, with thumbnails of
+                                                      pictures, videos, PDFs and 3D models
+
+Many results at once (rendered frames, plots, exported meshes) belong in a folder
+of their own: show that one folder instead of one file after the other.
 
 The file's bytes never enter your conversation context. You only emit a
 reference; the chat does the rest.
@@ -124,7 +143,7 @@ register!(
         "type" => "object",
         "properties" => Dict{String,Any}(
             "path" => Dict("type"=>"string",
-                            "description"=>"Path on the worker to a file to display in the chat. Absolute or relative to the worker's cwd."),
+                            "description"=>"Path on the worker to a file or folder to display in the chat. Absolute or relative to the worker's cwd."),
             "title" => Dict("type"=>"string",
                             "description"=>"What the file shows, in a few words, e.g. \"Loss after 200 epochs\". The card's title; the file name when omitted."),
         ),

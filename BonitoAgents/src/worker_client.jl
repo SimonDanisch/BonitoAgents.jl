@@ -544,7 +544,7 @@ accept_channel(ch::WorkerLink.LinkChannel) = send_control(ch, Dict{String,Any}("
 function accept_worker_channel(state::ServerState, worker_id::String, ch::WorkerLink.LinkChannel)
     header = decode_control(WorkerLink.header(ch))
     project_id = String(get(header, "project_id", ""))
-    project_id == SHARES_PROJECT && return accept_share_host_channel(state, worker_id, ch, header)
+    project_id in SERVER_HOSTS && return accept_server_host_channel(state, worker_id, project_id, ch, header)
     host = get(header, "host", false) === true
     p = get(state.projects[], project_id, nothing)
     if p === nothing || (host ? !p.remote_eval : p.worker_id != worker_id)
@@ -764,7 +764,7 @@ function serve_worker_control(state::ServerState, worker_id::String, link::Worke
                              "read_log_response", "debug_checkout_response",
                              "stage_session_response", "install_session_response",
                              "discard_staging_response", "delete_session_response",
-                             "open_eval_host_response",
+                             "open_eval_host_response", "files_env_response",
                              "close_eval_host_response", "kill_processes_response", "managed_process_response")
                     deliver_rpc_response!(state, rid, Dict{String,Any}(cmd))
                 elseif t == "scan_sessions_result"

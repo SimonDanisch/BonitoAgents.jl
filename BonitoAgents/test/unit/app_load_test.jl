@@ -89,7 +89,7 @@
         @test only(r["apps"])["tools"] == ["hello_greet"]
         @test r["added"] == false            # already in the environment
         @test r["marked"] == false           # so it won't come back after a restart
-        @test sort(keys(server.apps)) == ["hello", "todo"]
+        @test sort(keys(server.apps)) == ["breaks", "hello", "todo"]
         @test server.apps.changed[] == changed + 1
         # An admin's chat gets its tool right away; a member's doesn't (admins only by default).
         @test "hello_greet" in tools(bobs)

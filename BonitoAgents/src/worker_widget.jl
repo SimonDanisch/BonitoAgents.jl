@@ -1,24 +1,15 @@
-# KeyedList-friendly widget for one worker row. Held stable per worker_id
-# in dashboard_dom's `worker_cards` Dict; picker form + discover panel
-# are sub-DOMs toggled via class-bound Observables so their state
-# (folder picker selection, scan results, focus) survives open/close.
+# The Settings page's workers: a card each to rename, update, share and remove it
+# and to resume the sessions found on it. New projects start on the dashboard
+# (worker_strip.jl). Cards are held stable per worker_id, so a KeyedList diffs
+# them and the state in one (a rename half typed, the open session list) survives
+# what happens to the others.
 
-mutable struct WorkerCard
-    state            :: ServerState
-    worker_id        :: String          # KeyedList key
-    error_obs        :: Observable{String}
-    picker_state     :: Observable{String}    # worker_id of the open picker
-    gh_state         :: Observable{String}    # worker_id of the open GitHub form
-    discover_state   :: Observable{String}    # worker_id of the open panel
-    busy             :: Observable            # BUSY_IDLE-shape NamedTuple
-    discover_busy    :: Observable{Bool}
-    discover_results :: Observable{Vector{Dict{String,Any}}}
-    do_import        :: Function
-    do_github        :: Function
-    trigger_scan     :: Function
-    remote_picker    :: RemoteFolderPicker
-    name_obs         :: Observable{String}
-    initials_obs     :: Observable{String}
+struct WorkerCard
+    state        :: ServerState
+    worker_id    :: String          # KeyedList key
+    opener       :: ProjectOpener
+    name_obs     :: Observable{String}
+    initials_obs :: Observable{String}
 end
 
 # Where the folder picker should open for `worker_id`: the worker's own working
@@ -36,29 +27,11 @@ function worker_start_dir(state::ServerState, worker_id::AbstractString)
     return normalize_worker_path(w.projects_root)
 end
 
-function WorkerCard(state::ServerState, worker_id::AbstractString;
-                     error_obs::Observable{String},
-                     picker_state::Observable{String},
-                     gh_state::Observable{String},
-                     discover_state::Observable{String},
-                     busy::Observable,
-                     discover_busy::Observable{Bool},
-                     discover_results::Observable{Vector{Dict{String,Any}}},
-                     do_import::Function,
-                     do_github::Function,
-                     trigger_scan::Function)
-    w0 = get(state.workers[], worker_id, nothing)
-    initial_name     = w0 === nothing ? worker_id : w0.name
-    initial_initials = w0 === nothing ? derive_initials(worker_id) :
-                                        worker_initials(w0)
-    WorkerCard(state, String(worker_id),
-                error_obs, picker_state, gh_state, discover_state,
-                busy, discover_busy, discover_results,
-                do_import, do_github, trigger_scan,
-                RemoteFolderPicker(state, String(worker_id),
-                                   worker_start_dir(state, worker_id)),
-                Observable(initial_name),
-                Observable(initial_initials))
+function WorkerCard(state::ServerState, worker_id::AbstractString, opener::ProjectOpener)
+    w = get(state.workers[], worker_id, nothing)
+    return WorkerCard(state, String(worker_id), opener,
+                      Observable(w === nothing ? String(worker_id) : w.name),
+                      Observable(w === nothing ? derive_initials(worker_id) : worker_initials(w)))
 end
 
 Base.hash(c::WorkerCard, h::UInt) = hash(c.worker_id, hash(:WorkerCard, h))
@@ -145,36 +118,9 @@ function render_part(session::Bonito.Session, c::WorkerCard)   # timed: diagnost
         w = get(workers, wid, nothing)
         w === nothing ? "(removed)" : worker_subtitle(w)
     end
-    is_online_obs = map(s -> s == :online || s == :update, status_obs)
     title_attr = let w = get(state.workers[], wid, nothing)
         w === nothing ? "(removed)" :
             "$(w.hostname) · home: $(w.home)"
-    end
-
-    new_proj_btn = Bonito.Button("+ Project"; style=nothing, class = "bw-btn bw-btn-secondary")
-    on(session, new_proj_btn.value) do clicked
-        clicked || return
-        opening = c.picker_state[] != wid
-        # EVERY open starts at the worker's working directory — not just the
-        # first. The picker instance is stable per card (that's what keeps a
-        # Bonito re-render from resetting it mid-browse), so without this it
-        # reopens wherever the last create left it, or worse onto a path typed
-        # into the address bar that never existed: the folder rows then come
-        # back empty and "+ New folder" fails on the missing parent, with no way
-        # back but retyping. `reset_to_worker!` also clears the stale selection
-        # and error, and re-reads `projects_root` in case the worker reconnected
-        # from somewhere else. Same thing the dashboard's New Project form does
-        # via its `on(np_worker)` listener.
-        opening && reset_to_worker!(c.remote_picker, wid, worker_start_dir(state, wid))
-        c.picker_state[]   = opening ? wid : ""
-        c.error_obs[]      = ""
-    end
-
-    gh_btn = Bonito.Button("+ From GitHub"; style=nothing, class = "bw-btn bw-btn-secondary")
-    on(session, gh_btn.value) do clicked
-        clicked || return
-        c.gh_state[] = c.gh_state[] == wid ? "" : wid
-        c.error_obs[] = ""
     end
 
     name_input = DOM.input(
@@ -197,9 +143,9 @@ function render_part(session::Bonito.Session, c::WorkerCard)   # timed: diagnost
         new == cur && return
         try
             rename_worker!(state, wid, new)
-            c.error_obs[] = ""
+            c.opener.problem[] = ""
         catch e
-            c.error_obs[] = "Rename failed: $(sprint(showerror, e))"
+            c.opener.problem[] = "Rename failed: $(sprint(showerror, e))"
             c.name_obs[]  = cur
         end
     end
@@ -232,9 +178,9 @@ function render_part(session::Bonito.Session, c::WorkerCard)   # timed: diagnost
             set_worker_initials!(state, wid, new)
             # Snap the input to the canonical render (derived if cleared).
             c.initials_obs[] = worker_initials(state.workers[][wid])
-            c.error_obs[]    = ""
+            c.opener.problem[]    = ""
         catch e
-            c.error_obs[] = "Initials update failed: $(sprint(showerror, e))"
+            c.opener.problem[] = "Initials update failed: $(sprint(showerror, e))"
             c.initials_obs[] = cur
         end
     end
@@ -284,9 +230,9 @@ function render_part(session::Bonito.Session, c::WorkerCard)   # timed: diagnost
         clicked || return
         @async try
             force_worker_update!(state, wid)
-            c.error_obs[] = ""
+            c.opener.problem[] = ""
         catch e
-            c.error_obs[] = "Could not update: $(sprint(showerror, e))"
+            c.opener.problem[] = "Could not update: $(sprint(showerror, e))"
         end
     end
     update_btn_class = map(state.workers) do workers
@@ -302,9 +248,9 @@ function render_part(session::Bonito.Session, c::WorkerCard)   # timed: diagnost
         go || return
         try
             remove_worker!(state, wid)
-            c.error_obs[] = ""
+            c.opener.problem[] = ""
         catch e
-            c.error_obs[] = "Remove failed: $(sprint(showerror, e))"
+            c.opener.problem[] = "Remove failed: $(sprint(showerror, e))"
         end
     end
     remove_btn = DOM.div("✕";
@@ -316,16 +262,14 @@ function render_part(session::Bonito.Session, c::WorkerCard)   # timed: diagnost
                 $(remove_trigger).notify(true);
         }""")
 
-    # Render both action variants; toggle visibility via class. Keeps the
-    # Bonito.Button instances mounted so click handlers don't churn.
-    # A restarting worker shows neither: its badge says where it is.
-    online_class  = map(o -> o ? "bt-card-actions" : "bt-card-actions bt-hidden", is_online_obs)
-    offline_class = map(s -> s in (:offline, :unknown) ? "bt-card-actions" : "bt-card-actions bt-hidden",
-                        status_obs)
+    # Render both variants; toggle visibility via class. Keeps the Bonito.Button
+    # mounted so its click handler doesn't churn. A restarting worker shows
+    # neither: its badge says where it is.
+    actions = map(s -> s in (:online, :update) ? "bt-card-actions" : "bt-card-actions bt-hidden", status_obs)
+    offline = map(s -> s in (:offline, :unknown) ? "bt-card-actions" : "bt-card-actions bt-hidden", status_obs)
     actions_block = DOM.div(
-        DOM.div(new_proj_btn, gh_btn, manage ? DOM.div(update_btn; class = update_btn_class) : DOM.div();
-                class = online_class),
-        DOM.div(DOM.span("offline"; class = "bt-pill bt-pill-muted"); class = offline_class))
+        DOM.div(manage ? DOM.div(update_btn; class = update_btn_class) : DOM.div(); class = actions),
+        DOM.div(DOM.span("offline"; class = "bt-pill bt-pill-muted"); class = offline))
 
     manage || (initials_input = DOM.span(c.initials_obs; class = "bt-card-initials");
                name_input = DOM.span(c.name_obs; class = "bt-card-name"))
@@ -343,16 +287,6 @@ function render_part(session::Bonito.Session, c::WorkerCard)   # timed: diagnost
     card_row = manage ? DOM.div(card_body, actions_block, remove_btn; class = "bt-card-row") :
                         DOM.div(card_body, actions_block; class = "bt-card-row")
 
-    is_picking_obs = map(s -> s == wid, c.picker_state)
-    picker_form    = render_remote_picker_form(session, c, wid)
-    picker_class   = map(p -> p ? "bt-form-wrapper" : "bt-form-wrapper bt-hidden", is_picking_obs)
-    picker_block   = DOM.div(picker_form; class = picker_class)
-
-    is_gh_obs = map(s -> s == wid, c.gh_state)
-    gh_form   = render_github_form(session, c, wid)
-    gh_class  = map(g -> g ? "bt-form-wrapper" : "bt-form-wrapper bt-hidden", is_gh_obs)
-    gh_block  = DOM.div(gh_form; class = gh_class)
-
     # Project list is a `<details>` nested INSIDE the card so the closed state is
     # just a thin "▸ projects (N)" toggle row — no separate pill chrome. Fed
     # from state.discovered (no scan needed on first paint); the per-card Rescan
@@ -364,108 +298,7 @@ function render_part(session::Bonito.Session, c::WorkerCard)   # timed: diagnost
                    style = Styles("--bt-worker" => worker_color(state, wid)))
 
     return Bonito.jsrender(session,
-        DOM.div(card, picker_block, gh_block, update_timer_ticker(card); class = "bt-worker-cell"))
-end
-
-function render_remote_picker_form(session::Bonito.Session, c::WorkerCard, wid::String)
-    create_btn = Bonito.Button("Create"; style=nothing, class = "bw-btn")
-    cancel_btn = Bonito.Button("Cancel"; style=nothing, class = "bw-btn bw-btn-secondary")
-    rp = c.remote_picker
-
-    on(session, create_btn.value) do clicked
-        clicked || return
-        # A second click while this one runs is dropped by `do_import`'s latch,
-        # and a later import of the same folder reuses its chat.
-        # The path field IS the selection — nothing else to resolve. A path that
-        # doesn't exist yet ("type /newname to create it") is created on the
-        # WORKER here (mkpath) before import; `do_import` itself stays strict
-        # because the discover-session resume path needs an existing cwd.
-        chosen = picker_path(rp)
-        if isempty(chosen)
-            c.error_obs[] = "Enter a folder path first."
-            return
-        end
-        @async try
-            real = ensure_worker_dir(c.state, wid, chosen)
-            c.do_import(wid, real)
-        catch e
-            c.error_obs[] = "Failed to create folder: $(sprint(showerror, e))"
-        end
-    end
-    on(session, cancel_btn.value) do clicked
-        clicked || return
-        is_busy_running(c.busy[]) && return
-        c.picker_state[] = ""
-        c.error_obs[]    = ""
-    end
-
-    display_name_obs = map(c.state.workers) do workers
-        w = get(workers, wid, nothing)
-        w === nothing ? wid : w.name
-    end
-    label_obs = map(n -> "Folder on $n", display_name_obs)
-
-    DOM.div(
-        DOM.label(label_obs),
-        DOM.div(remote_folder_picker_render(session, rp)),
-        DOM.div(cancel_btn, create_btn, class = "bt-form-actions");
-        class = "bt-form")
-end
-
-# Per-worker "From GitHub" form. The worker clone flow needs a worker, so it
-# lives on the worker card (like "+ From GitHub" lives next to "+ Project");
-# the old dashboard "+ From GitHub" that carried its own worker select is gone.
-function render_github_form(session::Bonito.Session, c::WorkerCard, wid::String)
-    open_btn  = Bonito.Button("Open"; style=nothing, class = "bw-btn")
-    cancel_btn = Bonito.Button("Cancel"; style=nothing, class = "bw-btn bw-btn-secondary")
-    url       = Observable("")
-    err       = Observable("")
-
-    on(session, open_btn.value) do clicked
-        clicked || return
-        refuse_if_busy(c.busy, c.error_obs, "Can't clone right now") && return
-        u = String(strip(url[]))
-        if isempty(u)
-            err[] = "GitHub URL required."
-            return
-        end
-        @async try
-            p = c.do_github(wid, u)
-            err[] = ""
-            c.gh_state[] = ""
-            c.error_obs[] = ""
-        catch e
-            err[] = sprint(showerror, e)
-        end
-    end
-    on(session, cancel_btn.value) do clicked
-        clicked || return
-        c.gh_state[] = ""
-        c.error_obs[] = ""
-    end
-
-    display_name_obs = map(c.state.workers) do workers
-        w = get(workers, wid, nothing)
-        w === nothing ? wid : w.name
-    end
-    label_obs = map(n -> "Clone into $n", display_name_obs)
-
-    DOM.div(
-        DOM.label(label_obs),
-        DOM.input(type = "text", placeholder = "https://github.com/<owner>/<repo>",
-                  value = url, class = "bt-gh-url",
-                  oninput = js"event => $(url).notify(event.target.value)"),
-        DOM.div("Repo → just clone. Issue/PR → clone + auto-prompt 'fix this'.";
-                style = Styles("font-size" => "var(--bw-font-size-xs)",
-                               "color" => "var(--bw-text-muted)",
-                               "margin-bottom" => "4px")),
-        map(err) do m
-            isempty(m) ? DOM.div() :
-                DOM.div(m; style = Styles("color" => "var(--bw-error, #b91c1c)",
-                                          "font-size" => "var(--bw-font-size-sm)"))
-        end,
-        DOM.div(cancel_btn, open_btn, class = "bt-form-actions");
-        class = "bt-form")
+        DOM.div(card, update_timer_ticker(card); class = "bt-worker-cell"))
 end
 
 # Persistent folder→threads browser for one worker. Reads from the
@@ -485,7 +318,7 @@ function render_discover_panel(session::Bonito.Session, c::WorkerCard, wid::Stri
         @async try
             scan_and_store!(c.state, wid)
         catch e
-            c.error_obs[] = "Scan failed: $(sprint(showerror, e))"
+            c.opener.problem[] = "Scan failed: $(sprint(showerror, e))"
         finally
             scan_busy[] = false
         end
@@ -499,8 +332,8 @@ function render_discover_panel(session::Bonito.Session, c::WorkerCard, wid::Stri
     # DIFFERENT session than the card's — so the client lookup returned null and
     # `.notify` threw "Key N not found", silently killing Resume while the
     # optimistic "Resuming…" label still flipped. (bonito skill: never
-    # interpolate a shared Observable into a sub-session's render.) The bridge to
-    # the shared `c.do_import` keeps the actual import logic in one place.
+    # interpolate a shared Observable into a sub-session's render.) The import
+    # itself is the opener's (`import!`).
     pick = Observable(Dict{String,Any}())
     on(session, pick) do payload
         isempty(payload) && return
@@ -516,9 +349,8 @@ function render_discover_panel(session::Bonito.Session, c::WorkerCard, wid::Stri
         title = String(get(payload, "title", ""))
         pick[] = Dict{String,Any}()              # reset so the same row can re-fire
         isempty(w_name) && return
-        # Double-clicks: `do_import` drops a second one while the first runs.
-        c.do_import(w_name, path; resume_session_id = resume_session_id,
-                    provider = provider, title)
+        # Double-clicks: `import!` drops a second one while the first runs.
+        import!(c.opener, w_name, path; resume_session_id, provider, title)
     end
     # Plain DOM (not Bonito.Button) so the onclick can `preventDefault` the
     # enclosing <details> summary toggle (Rescan should NOT collapse the panel
@@ -693,4 +525,25 @@ function discover_panel_body(session::Bonito.Session, c::WorkerCard, wid::String
         DOM.div(BonitoWidgets.CollapsibleList(BonitoWidgets.Collapsible.(groups); class = "bt-discover-section"))
     end
     return DOM.div(spinner_block, empty_block, errors_obs, folders)
+end
+
+"""
+    workers_section(session, state, opener) -> DOM
+
+The Settings page's workers: a card each, and for admins of a server with logins
+the tokens issued to them.
+"""
+function workers_section(session::Bonito.Session, state::ServerState, opener::ProjectOpener)
+    cards = Dict{String,WorkerCard}()
+    shown = map(session, state.workers) do workers
+        WorkerCard[get!(() -> WorkerCard(state, w.worker_id, opener), cards, w.worker_id) for w in own_workers(state, workers)]
+    end
+    none = map(cs -> isempty(cs) ? "bt-admin-muted" : "bt-admin-muted bt-hidden", session, shown)
+    return DOM.div(
+        DOM.div(DOM.h2("Workers"); class = "bt-section"),
+        DOM.div("No worker is connected. The dashboard has the command that adds one."; class = none),
+        problem_line(session, opener),
+        DOM.div(KeyedList(shown; key = c -> c.worker_id); class = "bt-cards"),
+        worker_tokens(state.auth, session, state);
+        class = "bt-workers-section")
 end

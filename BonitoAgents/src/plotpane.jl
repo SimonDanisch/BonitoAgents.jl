@@ -74,6 +74,19 @@ show_problem!(pane::PlotPane, headline::AbstractString, detail::AbstractString =
     busy_fail!(pane.progress, headline, detail, download)
 show_problem!(::Nothing, ::AbstractString, ::AbstractString = "", ::AbstractString = "") = nothing
 
+"""
+    WidgetWindow
+
+The window a widget is in: its view of the server (`server`, so
+`viewing_user(window)` is the person in front of it), and the chat, page or
+widget it shows (`current_view`). What [`app_widget`](@ref) gets.
+"""
+struct WidgetWindow
+    server::ServerState
+    current_view::Observable{String}
+    progress::Observable
+end
+
 file_tab_id(path::AbstractString) = "file:" * String(path)
 # Per-embed panel id. One panel per detached `bt_show_app`, keyed by its tool id
 # — so several apps can be detached at once, each its own tab/float, and a

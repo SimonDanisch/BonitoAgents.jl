@@ -711,6 +711,8 @@ mutable struct ServerState
     invites            :: Observable{Dict{String,Invite}}
     # Shared links (shares.jl); persisted.
     shares             :: ShareRegistry
+    # Everybody's widgets and the apps behind them (widgets.jl); persisted.
+    widgets            :: WidgetRegistry
     # Turns a worker crash cut off, to continue when it is back (crash_recovery.jl).
     crash_watch        :: CrashWatch
     # Every browser tab the server serves (diagnostics.jl): for the dev tools,
@@ -830,6 +832,7 @@ function ServerState(; state_dir::String,
         Observable(Dict{String,Account}()),       # accounts
         Observable(Dict{String,Invite}()),        # invites
         ShareRegistry(),                          # shares
+        WidgetRegistry(),                         # widgets
         CrashWatch(),                             # crash_watch
         TabRegistry(),                            # tabs
         Timings(),                                # timings
@@ -850,6 +853,8 @@ function ServerState(; state_dir::String,
     move_server_rules!(s)     # needs the accounts and the chats' owners
     load_invites!(s)
     load_shares!(s)
+    load_widgets!(s)
+    watch_pinned_apps!(s)
     load_settings!(s; manage_harnesses)
     load_processes!(s)
     load_media_sizes!(s)
@@ -914,6 +919,7 @@ function Base.copy(s::ServerState, session::Bonito.Session, user::Union{User,Not
             s.accounts,
             s.invites,
             s.shares,                  # shared registry
+            s.widgets,                 # shared registry
             s.crash_watch,
             s.tabs,                    # shared registry
             s.timings,                 # shared registry

@@ -548,6 +548,10 @@ and result to stay open. Closing the result or restarting its Julia session
 ends its availability. To make an app restartable, save it as a Julia file and
 share that file with `bt_share`.
 
+The card of a shared app also has **Pin**: it keeps the app on your dashboard, in
+your sidebar or next to the chat, and starts it again whenever its worker was
+away. See [Pinning an app](@ref).
+
 The token is the permission; a password can be set on top. Settings lists your
 links (an admin sees all): open, copy, set or remove the password, end. Behind a
 tunnel the login gate lets a link's page, its websocket and its assets through
@@ -617,6 +621,10 @@ card wears that title, with the file's name and size beside it, and is named
 after the file without one. Hovering the title shows the file's full path, and
 clicking it opens the file in a tab. A picture or video shown bare in the chat
 keeps the title as its caption.
+
+A folder works as well: `bt_show("results")` shows its files as thumbnails, to
+browse in the chat or in a tab (see [Folders](@ref)). One call for a folder of
+plots replaces one per plot.
 
 `bt_julia_eval` already auto-saves rich values (Makie / Plots figures, color
 matrices) to `<env>/.bonitoAgents/show/` and reports the path, so the usual flow

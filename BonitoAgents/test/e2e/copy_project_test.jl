@@ -74,21 +74,12 @@
         TK.to_dashboard(server)
         w2 = TK.add_worker!(server; name = OTHER)
         @test TK.wait_for(server, "two workers online",
-            """(() => {
-                const m = document.body.innerText.match(/(\\d+)\\s*\\/\\s*(\\d+)\\s*workers online/);
-                return m && parseInt(m[1]) === 2;
-            })()"""; timeout = 30) == true
+            "document.querySelectorAll('.bt-worker-chip').length === 2"; timeout = 30) == true
 
         TK.screenshot(server, joinpath(tempdir(), "copy_project_before.png"))
 
         @testset "Copy project button opens form" begin
-            # It is on the Settings page, reached from the dashboard's header.
-            @test TK.wait_for(server, "Settings button in viewport",
-                "$(el_center_js(".bt-open-settings")) !== null"; timeout = 10) == true
-            real_click!(ctx, ECT.JS(el_center_js(".bt-open-settings")))
-            @test TK.wait_for(server, "the Settings page",
-                "getComputedStyle(document.querySelector('.bt-view-settings')).display !== 'none'";
-                timeout = 10) == true
+            TK.to_settings(server)
             # Scroll the button itself into the viewport (not just the h2 section
             # heading — the button may be below the fold on a small window).
             # IIFE: `const` in plain eval_js persists in the renderer global scope.

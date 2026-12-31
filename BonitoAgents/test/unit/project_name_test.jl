@@ -2,7 +2,7 @@
 # folder, and they used to derive it differently:
 #
 #   • `create_project_from_worker!`'s `name` default took a raw `basename`,
-#   • the worker card's "+ Project" sanitized that basename itself,
+#   • the worker card's "+ Project" (now the dashboard's New project) sanitized that basename itself,
 #   • the dashboard's "New project" form had NO derivation at all — a blank Name
 #     went through as "" and came back as "Project name must not be empty
 #     (folder has no basename?)" about a folder the user had just picked.

@@ -871,6 +871,7 @@ include("test_agent_reaping.jl")
 # A background task's output followed for the server: streamed bytes, the end
 # from the writer's close. Real writer processes over a memory link pair.
 include("test_file_watch.jl")
+include("test_files_env.jl")
 
 # The thinking-progress patch on claude-agent-acp, against a fixture of its code.
 include("test_adapter_patches.jl")

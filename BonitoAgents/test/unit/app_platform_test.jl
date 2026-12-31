@@ -192,10 +192,11 @@
         @test BT.pane_nodes(1) == (1,)
     end
 
-    # The built-in To-do app is written as a package would be: every name of
-    # BonitoAgents it uses, imported or qualified, is public.
-    @testset "BonitoTodo uses public names only" begin
-        src = read(joinpath(pkgdir(BonitoAgents), "src", "apps", "BonitoTodo", "BonitoTodo.jl"), String)
+    # The built-in apps are written as a package would be: every name of
+    # BonitoAgents they use, imported or qualified, is public.
+    @testset "$name uses public names only" for name in ("BonitoTodo", "BonitoBreaks")
+        dir = joinpath(pkgdir(BonitoAgents), "src", "apps", name)
+        src = join((read(joinpath(dir, f), String) for f in readdir(dir) if endswith(f, ".jl")), "\n")
         imported = only(match(r"using \.\.BonitoAgents:([^\n]*(?:\n    [^\n]*)*)", src).captures)
         used = vcat(strip.(split(imported, r"[,\s]+"; keepempty = false)),
                     [m.captures[1] for m in eachmatch(r"BonitoAgents\.([A-Za-z_!]+)", src)])

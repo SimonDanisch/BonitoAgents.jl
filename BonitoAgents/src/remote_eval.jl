@@ -157,8 +157,7 @@ start plus `using BonitoMCP`; bounded by `EVAL_HOST_SPAWN_TIMEOUT_S`).
 ensure_eval_host!(state::ServerState, p::ProjectInfo, w::WorkerInfo) =
     ensure_eval_host!(state, p.id, p.name, w)
 
-# `project_id` is a chat's, or `SHARES_PROJECT` for the worker's share host
-# (shares.jl); `label` names it in the log.
+# `project_id` is a chat's, or one of `SERVER_HOSTS`; `label` names it in the log.
 function ensure_eval_host!(state::ServerState, project_id::String, label::String, w::WorkerInfo)
     ws = eval_host_ws(state, project_id, w.worker_id)
     ws === nothing || return ws
@@ -210,33 +209,37 @@ case the host did not go on its own. Nothing to do for a chat without hosts.
 """
 function close_eval_hosts!(state::ServerState, project_id::AbstractString)
     hosts = eval_hosts_of(state, project_id)
-    for (wid, ws) in hosts
-        try
-            host_rpc(state, ws, "shutdown", Dict{String,Any}(); timeout = 5.0)
-        catch e
-            e isa InterruptException && rethrow()
-            @warn "eval host did not acknowledge its shutdown" project_id worker_id = wid exception = e
-        end
-        close(ws)   # leaves the registry, and ends the channel of a host still alive
-        @lock state.lock let
-            key = eval_host_key(project_id, wid)
-            # The spawn lock goes with the host, so one entry per (chat, worker) that
-            # ever ran a remote eval doesn't stay for the server's life — unless
-            # a spawn is holding it right now, in which case dropping it would
-            # let the next caller mint a second lock for the same key and defeat
-            # the single-flight. That one is left for the next close.
-            lk = get(state.eval_host_locks, key, nothing)
-            lk === nothing || islocked(lk) || delete!(state.eval_host_locks, key)
-        end
-        worker_connected(state, wid) || continue
-        try
-            close_eval_host_on_worker(state, wid; project_id)
-        catch e
-            e isa InterruptException && rethrow()
-            @warn "could not have the worker reap its eval host" project_id worker_id = wid exception = e
-        end
-    end
+    foreach(((wid, ws),) -> close_eval_host!(state, project_id, wid, ws), hosts)
     isempty(hosts) || @info "eval hosts closed" project_id count = length(hosts)
+    return nothing
+end
+
+# One of them: the host on worker `wid` behind the channel `ws`.
+function close_eval_host!(state::ServerState, project_id::AbstractString, wid::AbstractString, ws)
+    try
+        host_rpc(state, ws, "shutdown", Dict{String,Any}(); timeout = 5.0)
+    catch e
+        e isa InterruptException && rethrow()
+        @warn "eval host did not acknowledge its shutdown" project_id worker_id = wid exception = e
+    end
+    close(ws)   # leaves the registry, and ends the channel of a host still alive
+    @lock state.lock let
+        key = eval_host_key(project_id, wid)
+        # The spawn lock goes with the host, so one entry per (chat, worker) that
+        # ever ran a remote eval doesn't stay for the server's life — unless
+        # a spawn is holding it right now, in which case dropping it would
+        # let the next caller mint a second lock for the same key and defeat
+        # the single-flight. That one is left for the next close.
+        lk = get(state.eval_host_locks, key, nothing)
+        lk === nothing || islocked(lk) || delete!(state.eval_host_locks, key)
+    end
+    worker_connected(state, wid) || return nothing
+    try
+        close_eval_host_on_worker(state, wid; project_id)
+    catch e
+        e isa InterruptException && rethrow()
+        @warn "could not have the worker reap its eval host" project_id worker_id = wid exception = e
+    end
     return nothing
 end
 
@@ -261,10 +264,12 @@ function host_channel_closed!(state::ServerState, project_id::AbstractString,
 end
 
 # The bridges of one eval host's sessions: a chat's host has one, filed under the
-# chat and the worker; the share host one per session (shares.jl).
+# chat and the worker; the server's own hosts have one per session (shares.jl,
+# pinned_apps.jl).
 host_bridge_keys(state::ServerState, project_id::AbstractString, host_worker::AbstractString) =
     project_id == SHARES_PROJECT ? share_bridge_keys(state, host_worker) :
-                                   [eval_bridge_key(project_id, host_worker)]
+    project_id == PINS_PROJECT ? pinned_bridge_keys(state, host_worker) :
+                                 [eval_bridge_key(project_id, host_worker)]
 
 function bridge_down(state::ServerState, key::AbstractString)
     eb = eval_bridge_for(state, key)

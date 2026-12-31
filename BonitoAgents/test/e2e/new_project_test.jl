@@ -7,8 +7,8 @@
 # steps are gone; a path that doesn't exist yet ("type /newname to create it")
 # is created on the WORKER at Create time via the `ensure_dir` RPC.
 #
-# Black-box throughout — the worker's working directory is read from the card's
-# own meta line, and the picker's selection from the path field, so nothing here
+# Black-box throughout — the worker's working directory is read from its card's
+# meta line in Settings, and the picker's selection from the path field, so nothing here
 # knows a server-side path.
 @testitem "e2e:new_project" setup = [SharedServer] tags = [:e2e] begin
     const TestKit = SharedServer.TestKit
@@ -23,7 +23,7 @@
     const WORKER_ROOT_JS = """(() => {
         const m = document.querySelector('.bt-card-meta');
         if (!m) return "";
-        const parts = (m.innerText || '').split(' · ');
+        const parts = (m.textContent || '').split(' · ');
         return parts[parts.length - 1].trim();
     })()"""
 
@@ -68,28 +68,6 @@
         const e = [...document.querySelectorAll('.bt-error')].find(e => e.offsetParent !== null);
         return e ? (e.innerText || '').trim() : ''; })()""")
 
-    # "+ Project" is a TOGGLE (`picker_state` flips between this worker and ""),
-    # so it must NOT go through `click_text_until`: that re-clicks blind on a
-    # fixed interval and flips the form straight back shut. Check first, click
-    # once, wait; only retry if nothing opened, which still covers the
-    # cold-mount race where Bonito wires the handler after the first synthetic
-    # click lands.
-    const PICKER_OPEN_JS = "[...document.querySelectorAll('.bt-picker-path')].some(e => e && e.offsetParent)"
-    const CARD_BTN_JS = """[...document.querySelectorAll('button')].some(b =>
-        b.offsetParent && (b.innerText || '').trim() === '+ Project')"""
-    function open_card_picker!(s; tries = 5)
-        TK.wait_for(s, "worker card on screen", CARD_BTN_JS; timeout = 30)
-        for _ in 1:tries
-            TK.eval_js(s, PICKER_OPEN_JS) === true && return true
-            TK.click_text(s, "+ Project")
-            for _ in 1:30                     # ~6s for the notify round-trip
-                TK.eval_js(s, PICKER_OPEN_JS) === true && return true
-                sleep(0.2)
-            end
-        end
-        return false
-    end
-
     # Type `path` into the path field (dispatches an input event so the picker
     # round-trips it) and wait for the field to actually carry it.
     function type_path!(s, path)
@@ -122,8 +100,8 @@
         worker_root = String(TK.eval_js(server, WORKER_ROOT_JS))
         @test !isempty(worker_root)
 
-        @testset "+ Project opens at the worker's working directory" begin
-            @test open_card_picker!(server)
+        @testset "New project opens at the worker's working directory" begin
+            TK.open_new_project(server)
             @test TK.wait_for(server, "picker path field seeded at the worker root",
                 "$(PICKER_PATH_JS) === $(TK.json(worker_root))"; timeout = 30) == true
         end
@@ -154,7 +132,7 @@
             # `ensure_dir` RPC (mkpath) before import — so Create makes the
             # folder and opens a chat for it.
             TK.to_dashboard(server)
-            @test open_card_picker!(server)
+            TK.open_new_project(server)
             fresh = worker_root * "/brand-new-9f3a"
             type_path!(server, fresh)
             # Cosmetic note: the picker stamps that the path will be created.
@@ -171,9 +149,9 @@
         @testset "a path that is a FILE is refused BY THE WORKER" begin
             # `ensure_dir` deliberately refuses a path that exists as a
             # non-directory (mkpath would silently create a sibling). The
-            # rejection surfaces on the card's error line and no chat opens.
+            # rejection surfaces on the dashboard's error line and no chat opens.
             TK.to_dashboard(server)
-            @test open_card_picker!(server)
+            TK.open_new_project(server)
             file_path = worker_root * "/some-file-9f3a.txt"
             write(file_path, "not a folder")
             type_path!(server, file_path)

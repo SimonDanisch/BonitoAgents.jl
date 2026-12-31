@@ -377,8 +377,9 @@ end
 
     s1 = Bonito.Session()
     admin = copy(root, s1, BT.User("bob", "", "Bob", ["admins"]))
-    block = html(s1, BT.worker_install_block(root.auth, s1, admin))
-    @test occursin("Add worker", block) && occursin("w-1", block)
+    block = html(s1, BT.worker_install(root.auth, s1, admin))
+    @test occursin("Add worker", block) && occursin("https://team.example.com/install.sh", block)
+    @test occursin("w-1", html(s1, BT.worker_tokens(root.auth, s1, admin)))
     sections = html(s1, BT.account_sections(s1, admin))
     @test occursin("Your account", sections) && occursin("Invites", sections)
     @test occursin("Accounts", sections) && occursin("carol", sections) && occursin("disabled", sections)
@@ -389,33 +390,29 @@ end
 
     s2 = Bonito.Session()
     member = copy(root, s2, BT.User("carol", "", "Carol", ["members"]))
-    block = html(s2, BT.worker_install_block(root.auth, s2, member))
-    @test occursin("An admin adds workers", block) && !occursin("w-1", block)
+    # Adding workers and their tokens are an admin's.
+    @test !occursin("install.sh", html(s2, BT.worker_install(root.auth, s2, member)))
+    @test !occursin("w-1", html(s2, BT.worker_tokens(root.auth, s2, member)))
     own = html(s2, BT.account_sections(s2, member))
     @test occursin("Your account", own) && occursin("Log out", own)
     @test !occursin("Accounts", own) && !occursin("Invites", own)
 
-    # The whole dashboard, worker cards included: bob's worker, shared with a
-    # group carol is in. She sees it and may start chats there; managing it
-    # (renaming, removing, sharing, importing its sessions) stays with bob.
+    # The worker cards: bob's worker, shared with a group carol is in. She sees it;
+    # managing it (renaming, removing, sharing, importing its sessions) stays with bob.
     w = BT.WorkerInfo("w1", "Box", nothing, "box", "/home/b", "julia", String[], "/p", :online, now())
     w.owner = "bob"; w.shared_with = ["lab"]
     root.workers[]["w1"] = w
-    # The dashboard's worker list fills in after load, so the card is drawn here.
+    # The list of cards fills in after load, so the card is drawn here.
     function card_for(user)
         session = Bonito.Session()
         view = copy(root, session, user)
-        html(session, BT.WorkerCard(view, "w1"; error_obs = Observable(""), picker_state = Observable(""),
-             gh_state = Observable(""), discover_state = Observable(""),
-             busy = Observable{Any}(BT.BUSY_IDLE), discover_busy = Observable(false),
-             discover_results = Observable(Dict{String,Any}[]), do_import = (args...) -> nothing,
-             do_github = (args...) -> nothing, trigger_scan = (args...) -> nothing))
+        html(session, BT.WorkerCard(view, "w1", BT.ProjectOpener(view, Observable{Any}(BT.BUSY_IDLE), nothing)))
     end
     bobs = card_for(BT.User("bob", "", "Bob", ["admins"]))
     @test occursin("Box", bobs) && occursin("bt-card-remove", bobs) && occursin("Shared with", bobs)
     @test occursin("bt-card-name-edit", bobs)
     carols = card_for(BT.User("carol", "", "Carol", ["lab"]))
-    @test occursin("Box", carols) && occursin("Project", carols)   # may start chats there
+    @test occursin("Box", carols)
     @test !occursin("bt-card-remove", carols) && !occursin("Shared with", carols) &&
           !occursin("bt-card-name-edit", carols)
     # Outside the group the dashboard does not list it at all.

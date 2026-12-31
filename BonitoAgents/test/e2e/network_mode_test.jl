@@ -40,7 +40,7 @@
             "document.querySelector('.bt-install-issued .bt-install-copy').textContent !== 'Copy'"; timeout = 10) == true
         @test TK.eval_js(z, "window.__blockSelected") == false
         # A machine that has its credential reinstalls with the plain command.
-        again = TK.eval_js(z, "[...document.querySelectorAll('.bt-install-details .bt-install-cmd code')].map(c => c.textContent)")
+        again = TK.eval_js(z, "[...document.querySelectorAll('.bt-install-block .bt-install-cmd code')].map(c => c.textContent)")
         @test "curl -fsSL $(z.h.url)/install.sh | sh" in again
         @test "irm $(z.h.url)/install.ps1 | iex" in again
 
@@ -59,10 +59,10 @@
         TK.send_message(z, "hello")
         @test TK.wait_for(z, "the reply", "document.body.textContent.includes('echo: hello')"; timeout = 60) == true
 
-        # Revoking its credential disconnects it, and it stays out.
-        TK.to_dashboard(z)
-        TK.eval_js(z, "document.querySelector('.bt-install-details').open = true; true")
-        TK.eval_js(z, """(() => { const row = [...document.querySelectorAll('.bt-install-details .bt-admin-table tr')]
+        # Revoking its credential, in Settings, disconnects it, and it stays out.
+        TK.to_settings(z)
+        TK.eval_js(z, "document.querySelector('.bt-worker-tokens').open = true; true")
+        TK.eval_js(z, """(() => { const row = [...document.querySelectorAll('.bt-worker-tokens .bt-admin-table tr')]
             .find(r => r.cells.length > 1 && r.cells[1].textContent.includes('second'));
             row.querySelector('button').click(); return true; })()""")
         @test TK.wait_for(z, "the second worker offline", "!($(card_online("second")))"; timeout = 30) == true

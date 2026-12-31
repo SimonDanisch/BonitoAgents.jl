@@ -191,7 +191,7 @@ end
             eb
         end
         share(prefix, worker; live) = begin
-            eb = bridge(BT.share_bridge_key(prefix), prefix; live)
+            eb = bridge(BT.app_bridge_key(prefix), prefix; live)
             lock(() -> (state.shares.bridges[prefix] = BT.ShareBridge(worker, eb.asset_host)), state.shares.lock)
             eb
         end
@@ -211,9 +211,9 @@ end
         @test !(BT.eval_bridge_key("chat1", "w1") in keys_left)
         @test BT.eval_bridge_key("chat2", "w1") in keys_left
         @test "chat1" in keys_left
-        @test !(BT.share_bridge_key("p-s1") in keys_left)
-        @test BT.share_bridge_key("p-s2") in keys_left
-        @test BT.share_bridge_key("p-s3") in keys_left                 # another worker's
+        @test !(BT.app_bridge_key("p-s1") in keys_left)
+        @test BT.app_bridge_key("p-s2") in keys_left
+        @test BT.app_bridge_key("p-s3") in keys_left                 # another worker's
         @test Set(keys(state.shares.bridges)) == Set(["p-s2", "p-s3"])
     finally
         close(state.srv)
