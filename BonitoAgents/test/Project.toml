@@ -46,7 +46,7 @@ RemoteSync = {path = "../../RemoteSync"}
 ElectronCall = {url = "https://github.com/IanButterworth/ElectronCall.jl.git", rev = "sd/testsuite"}
 BonitoBook = {url = "https://github.com/SimonDanisch/BonitoBook.jl.git", rev = "main"}
 # The revision workers install (`BonitoWorker.FILES_PACKAGE`).
-BonitoFiles = {url = "https://github.com/SimonDanisch/BonitoFiles.jl", rev = "241f913f2d812f600dbfbfc780c653e1b8aa681a"}
+BonitoFiles = {url = "https://github.com/SimonDanisch/BonitoFiles.jl", rev = "b95684c69c9e622206de8d6abdbb94c1a12dd83d"}
 
 WorkerLink = {path = "../../WorkerLink"}
 

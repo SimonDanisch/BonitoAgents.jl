@@ -9,7 +9,7 @@
 
 "The BonitoFiles that goes with this worker build (BonitoAgents/test/Project.toml has the same)."
 const FILES_PACKAGE = (url = "https://github.com/SimonDanisch/BonitoFiles.jl",
-                       rev = "241f913f2d812f600dbfbfc780c653e1b8aa681a")
+                       rev = "b95684c69c9e622206de8d6abdbb94c1a12dd83d")
 
 "The explorer's packages could not be installed; the message says why."
 struct FilesEnvError <: Exception
