@@ -63,7 +63,8 @@ function run_suite(server)
             TK.to_dashboard(server)
             @test TK.wait_for(server, "dashboard", "!!document.querySelector('.bt-dash')"; timeout = 10) == true
             @test TK.eval_js(server, "document.querySelectorAll('.bt-card').length") >= 1
-            @test TK.eval_js(server, "!!document.querySelector('.bt-worker-chip')") == true
+            # Connected workers only, and this may be the server's first page.
+            @test TK.wait_for(server, "the worker", "!!document.querySelector('.bt-worker-chip')"; timeout = 60) == true
         end
 
         # One chat for the whole conversation. The FOLDER is called "Workflows":

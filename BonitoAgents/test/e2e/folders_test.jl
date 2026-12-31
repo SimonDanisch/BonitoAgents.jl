@@ -51,7 +51,10 @@
             # The first folder starts Julia on the worker.
             @test TK.wait_for(z, "the files", labels(CARD) * ".includes('frame_1.png')"; timeout = 300) == true
             @test TK.eval_js(z, labels(CARD)) == ["frame_1.png", "frame_2.png", "frame_3.png", "render.jl", "scrap.txt"]
-            @test TK.wait_for(z, "thumbnails", "$CARD.querySelectorAll('.bf-has-thumb').length === 3"; timeout = 30) == true
+            @test TK.wait_for(z, "thumbnails", "$CARD.querySelectorAll('.bf-has-thumb').length === 3"; timeout = 30,
+                describe = "(c => [c.querySelectorAll('.bf-has-thumb').length, c.querySelector('.bf-root').className, " *
+                    "c.querySelector('.bf-status-message').textContent, c.querySelector('.bf-error')?.textContent, " *
+                    "c.querySelector('.bf-scroller').clientHeight].join(' | '))($CARD)") == true
             TK.screenshot(z, joinpath(tempdir(), "folders_card.png"))
             double_click(CARD, "frame_2.png")
             @test TK.wait_for(z, "the picture over the explorer",
