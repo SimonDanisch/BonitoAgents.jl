@@ -9,7 +9,7 @@
 
 "The BonitoFiles that goes with this worker build (BonitoAgents/test/Project.toml has the same)."
 const FILES_PACKAGE = (url = "https://github.com/SimonDanisch/BonitoFiles.jl",
-                       rev = "bf4e34c0a9f2d2ad977838a87d580aba86e9c705")
+                       rev = "241f913f2d812f600dbfbfc780c653e1b8aa681a")
 
 "The explorer's packages could not be installed; the message says why."
 struct FilesEnvError <: Exception
@@ -25,7 +25,6 @@ the one for this build. One install at a time: who asks meanwhile waits for it.
 """
 function files_env!(w::Worker; dir::AbstractString = joinpath(config_dir(), "files-env"),
                     install = install_files_env!, project = Pkg.project())
-    Sys.iswindows() && throw(FilesEnvError("The file explorer does not run on Windows yet."))
     # A worker of a checkout (the dev server) has it among its own packages.
     haskey(project.dependencies, "BonitoFiles") && return dirname(project.path)
     wanted = files_spec(w.config.update_config)
@@ -77,7 +76,7 @@ end
 # After connecting: a worker that updates itself from its server installs the
 # explorer, so the first folder somebody opens does not wait for it.
 function prepare_files_env!(w::Worker)
-    (w.config.update_config === nothing || Sys.iswindows()) && return nothing
+    w.config.update_config === nothing && return nothing
     Base.errormonitor(@async try
         files_env!(w)
     catch e

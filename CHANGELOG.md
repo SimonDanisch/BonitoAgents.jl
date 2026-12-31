@@ -47,7 +47,7 @@ pieces fit together.
   operations ([BonitoFiles](https://github.com/SimonDanisch/BonitoFiles.jl)). An
   agent shows one in the chat with `bt_show`; the ▦ button in the file tree and a
   click on a folder's path open one as a tab, and it can be pinned like an app.
-  Workers install it by themselves, except on Windows.
+  Workers install it by themselves.
 - The sidebar has a search box: it finds chats by title (or folder), the open
   ones first, then every other one, the most recently used first: closed chats,
   chats never used, and the sessions the workers' scans found. A result opens

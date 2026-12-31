@@ -42,7 +42,7 @@ environment of its own (`files-env` next to the worker's config), in the
 background after the worker connects, and again when an update brings another
 version. What happened is in `files-env.log` there. FFmpeg and Poppler, for the
 thumbnails of videos and PDFs, are downloaded only when the first one is needed
-and the machine has none. The explorer does not run on Windows workers yet.
+and the machine has none.
 
 To update, run the command again without the credential: the machine keeps the
 one it has, moves to the server's current revision and restarts the service.
