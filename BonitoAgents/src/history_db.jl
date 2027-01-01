@@ -114,6 +114,13 @@ function create_schema!(db::SQLite.DB)
         exec!(db, "CREATE INDEX frames_ts ON frames(ts)")
         exec!(db, "PRAGMA user_version = 2")
     end
+    version < 3 && SQLite.transaction(db) do
+        # When a chat was last active (`last_activity`) comes from this index
+        # alone. Without it, SQLite read every message of the chat for its time,
+        # and the overview asks for every chat: the whole table, from disk.
+        exec!(db, "CREATE INDEX messages_chat_ts ON messages(chat, ts)")
+        exec!(db, "PRAGMA user_version = 3")
+    end
     return nothing
 end
 
@@ -307,6 +314,31 @@ function first_user_text(h::ChatHistory)::Union{String,Nothing}
     isempty(texts) && return nothing
     text = strip(only(texts))
     return isempty(text) ? nothing : String(text)
+end
+
+"""
+    recent_prompts(snippet, h::ChatHistory, limit) -> Vector{String}
+
+The chat's last `limit` user messages, oldest first, each as `snippet(text)`
+makes it. Messages it returns `nothing` for don't count. Reads back from the
+newest message only as far as it has to.
+"""
+function recent_prompts(snippet, h::ChatHistory, limit::Int)
+    out = String[]
+    @lock h.db.lock begin
+        q = DBInterface.execute(h.db.db,
+            "SELECT text FROM messages WHERE chat = ? AND kind = 'user' ORDER BY id DESC", (h.chat,))
+        try
+            for r in q
+                s = snippet(String(r.text))
+                s === nothing || pushfirst!(out, s)
+                length(out) >= limit && break
+            end
+        finally
+            DBInterface.close!(q)
+        end
+    end
+    return out
 end
 
 "How many messages the chat has and the newest one's id: changes with every message."

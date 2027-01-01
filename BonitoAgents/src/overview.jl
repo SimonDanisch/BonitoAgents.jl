@@ -49,6 +49,25 @@ function overview_snippets(msgs::Vector{ChatMsg};
     return out
 end
 
+# A closed chat's, asked of the history without loading the transcript.
+overview_snippets(history::ChatHistory; limit::Int = OVERVIEW_SNIPPETS,
+                  provider::AgentProvider = find_provider("ClaudeCode")) =
+    recent_prompts(text -> overview_user_snippet(provider, text), history, limit)
+
+# What a chat's card says of its messages, `(count, snippets)`: from the live
+# model when the chat is open, else from the history.
+function overview_content(state::ServerState, p::ProjectInfo)
+    provider = project_provider(p)
+    model = @lock state.lock get(state.chat_models, p.id, nothing)
+    if model === nothing
+        history = ChatHistory(state.db, p.id)
+        return first(message_version(history)), overview_snippets(history; provider)
+    end
+    s = shared(model)
+    msgs = @lock s.lock copy(s.msgs_store)
+    return length(msgs), overview_snippets(msgs; provider)
+end
+
 # Messages + history of a chat: the live model's store when the chat is open
 # (fresh, nothing to read), else its transcript from the history.
 function overview_msgs(state::ServerState, p::ProjectInfo)
@@ -81,12 +100,12 @@ function recent_chat_cards(state::ServerState; limit::Int = OVERVIEW_LIMIT)
     sort!(candidates; by = first, rev = true)
     cards = ChatCardData[]
     for (mt, p) in candidates[1:min(limit, length(candidates))]
-        msgs, _ = overview_msgs(state, p)
+        msg_count, snippets = overview_content(state, p)
         push!(cards, ChatCardData(
             p.id,
             p.title[],
-            length(msgs),
-            overview_snippets(msgs; provider = project_provider(p)),
+            msg_count,
+            snippets,
             chat_icon_image(state, p),
             mt,
             chat_status(state, p)))
@@ -237,12 +256,11 @@ end
 # handlers would re-register on every refresh.
 #
 # Cost note for anyone adding a signal here: a rebuild runs `recent_chat_cards`,
-# which asks the history for every project's newest message and — for the
-# `OVERVIEW_LIMIT` chats it
-# actually shows — copies each OPEN chat's `msgs_store` under its lock
-# (`overview_msgs`). That is bounded and fine at turn granularity (twice a turn,
-# six chats), but it is not free per frame: don't wire this to a signal that
-# fires per streamed chunk.
+# which asks the history for every project's newest message and, for the
+# `OVERVIEW_LIMIT` chats it shows, copies each OPEN chat's `msgs_store` under its
+# lock (`overview_content`). It runs once per open page. That is fine at turn
+# granularity (twice a turn, six chats), but it is not free per frame: don't
+# wire this to a signal that fires per streamed chunk.
 function recent_chats_dom(session::Bonito.Session, state::ServerState,
                           current_view::Union{Observable{String},Nothing}; progress = nothing)
     grid = map(state.chat_signal, state.turn_signal, state.projects) do _, _turn, _projects

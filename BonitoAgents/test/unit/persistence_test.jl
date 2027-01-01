@@ -210,6 +210,57 @@ end
     end
 end
 
+# Database pages SQLite looks at while `f()` runs, cached or not.
+function pages_read(f, db::BA.ServerDB)
+    C = BA.SQLite.C
+    pages() = sum((C.SQLITE_DBSTATUS_CACHE_HIT, C.SQLITE_DBSTATUS_CACHE_MISS)) do op
+        now, peak = Ref{Cint}(0), Ref{Cint}(0)
+        @assert C.sqlite3_db_status(db.db.handle, op, now, peak, 0) == C.SQLITE_OK
+        Int(now[])
+    end
+    before = pages()
+    f()
+    return pages() - before
+end
+
+# The overview asks these of every chat, on every page load and at both ends of
+# every turn. They read whole chats once: 4 s per page load on a server with
+# 128 chats whose database was not in memory.
+@testset "a long chat's last activity and prompts don't read the whole chat" begin
+    mktempdir() do dir
+        path = joinpath(dir, "bonitoagents.sqlite")
+        db = BA.ServerDB(path)
+        h = BA.ChatHistory(db, "long")
+        day(n) = BA.history_time(DateTime(2026, 1, 1) + Minute(n))
+        for n in 1:3000
+            kind = n % 100 == 0 ? "user" : "agent"
+            BA.append_message!(h, BA.MessageRow(kind, "$kind $n " * "x"^1000); ts = day(n))
+        end
+        # As a database from before the index has it: opening it adds the index.
+        BA.exec!(db.db, "DROP INDEX messages_chat_ts")
+        BA.exec!(db.db, "PRAGMA user_version = 2")
+        @test pages_read(() -> BA.last_activity(h), db) > 500
+        close(db)
+        db = BA.ServerDB(path)
+        h = BA.ChatHistory(db, "long")
+
+        @test BA.last_activity(h) == datetime2unix(BA.parse_history_time(day(3000)))
+        @test pages_read(() -> BA.last_activity(h), db) < 20
+
+        asked = String[]
+        prompts = BA.recent_prompts(h, 3) do text
+            push!(asked, first(split(text, " x")))
+            text = last(asked)
+            text == "user 2900" ? nothing : text      # one that doesn't count
+        end
+        @test prompts == ["user 2700", "user 2800", "user 3000"]
+        @test asked == ["user 3000", "user 2900", "user 2800", "user 2700"]
+        @test isempty(BA.recent_prompts(identity, BA.ChatHistory(db, "none"), 3))
+        @test pages_read(() -> BA.recent_prompts(identity, h, 3), db) < 700
+        close(db)
+    end
+end
+
 @testset "per-chat files from before the database are imported once" begin
     mktempdir() do state_dir
         chat_dir = joinpath(state_dir, "chats", "old1")

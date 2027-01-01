@@ -230,7 +230,7 @@ end
         BA.exec!(raw, "INSERT INTO tools (chat, id, part, body) VALUES ('c', 't', 'call', '{}')")
         BA.DBInterface.close!(raw)
         db = BA.ServerDB(path)
-        @test only(BA.query(r -> Int(r.user_version), db.db, "PRAGMA user_version")) == 2
+        @test only(BA.query(r -> Int(r.user_version), db.db, "PRAGMA user_version")) == 3
         ts = only(BA.query(r -> String(r.ts), db.db, "SELECT ts FROM tools"))
         @test now(UTC) - BA.parse_history_time(ts) < Minute(1)
         @test BA.trim_history!(db) == (frames = 0, tools = 0)
