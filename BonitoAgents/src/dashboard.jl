@@ -613,6 +613,7 @@ function delete_chat!(state::ServerState, p::ProjectInfo;
     end
     rm(joinpath(state.state_dir, "chats", p.id); recursive = true, force = true)
     forget_chat!(ChatHistory(state.db, p.id))
+    forget_chat_widgets!(state, p.id)
     session_id === nothing || notify(state.discovered)
     notify_projects!(state)
     notify_chats!(state)
@@ -989,6 +990,10 @@ const DashboardStyles = Bonito.Styles(
         "overflow-y"   => "auto",
         "padding"      => "32px 24px",
         "-webkit-font-smoothing" => "antialiased"),
+    # The dashboard itself: the slim top card, then the widgets with the rest.
+    CSS(".bt-dash-home",
+        "display" => "flex", "flex-direction" => "column", "gap" => "10px",
+        "padding" => "14px 16px"),
     # Wrapper for a list of `.bt-card` rows. Single column today; we can
     # later switch to `repeat(auto-fit, minmax(420px, 1fr))` if the workers
     # / projects lists grow long.
@@ -1002,7 +1007,6 @@ const DashboardStyles = Bonito.Styles(
     # Wrappers around the toggled blocks; semantic class for the test
     # suite to query.
     CSS(".bt-form-wrapper", "display" => "block"),
-    CSS(".bt-install-wrap", "display" => "block"),
     CSS(".bt-empty-wrap", "display" => "block"),
     # Per-project cell — sibling to the card slot, currently a thin pass-
     # through. Reserved for future per-project annexes (collision detail,
@@ -1028,35 +1032,9 @@ const DashboardStyles = Bonito.Styles(
         "font-size" => "var(--bw-font-size-xl)", "font-weight" => "600",
         "letter-spacing" => "-0.01em", "margin" => "0",
         "display" => "flex", "align-items" => "center", "gap" => "10px"),
-    # The hexagon logo next to the wordmark — same asset as the favicon.
-    CSS(".bt-logo",
-        "width" => "28px", "height" => "28px",
-        "display" => "block", "flex-shrink" => "0",
-        "user-select" => "none"),
-    CSS(".bt-tagline",
-        "color" => "var(--bw-text-muted)", "font-size" => "var(--bw-font-size-ui)"),
-    # The wordmark, and the Settings button at the far end of its line.
-    CSS(".bt-header-top",
-        "display" => "flex", "align-items" => "center",
-        "justify-content" => "space-between", "gap" => "12px",
-        "align-self" => "stretch", "flex-basis" => "100%"),
     CSS(".bt-copy-project",
         "display" => "flex", "align-items" => "center", "gap" => "8px",
         "flex-wrap" => "wrap"),
-
-    # ── Stats strip ──────────────────────────────────────────────────────────
-    CSS(".bt-stats",
-        "display" => "flex", "gap" => "20px", "flex-wrap" => "wrap",
-        "padding" => "12px 16px", "margin-top" => "16px",
-        "background" => "var(--bw-bg-panel)",
-        "border" => "1px solid var(--bw-border)",
-        "border-radius" => "var(--bw-radius)",
-        "font-size" => "var(--bw-font-size-ui)"),
-    CSS(".bt-stat",
-        "display" => "flex", "align-items" => "center", "gap" => "6px"),
-    CSS(".bt-stat-value", "font-weight" => "600"),
-    CSS(".bt-stat-label", "color" => "var(--bw-text-muted)"),
-    CSS(".bt-stat-sep",   "color" => "var(--bw-text-faint)"),
 
     # ── Section headings ─────────────────────────────────────────────────────
     CSS(".bt-section",
@@ -1690,35 +1668,31 @@ const DashboardStyles = Bonito.Styles(
         CSS("to",   "opacity" => "1", "transform" => "translateY(0)")),
 
     # ── Install hint (empty-state with copy button) ──────────────────────────
-    CSS(".bt-install-block",
-        "background" => "var(--bw-bg-subtle)",
-        "border" => "1px solid var(--bw-border)",
-        "border-radius" => "var(--bw-radius)",
-        "padding" => "16px 18px"),
+    CSS(".bt-install-row",
+        "display" => "flex", "align-items" => "center", "gap" => "8px", "min-width" => "0"),
     CSS(".bt-install-os",
-        "color" => "var(--bw-text-faint)", "font-size" => "var(--bw-font-size-xs)",
-        "font-weight" => "600", "letter-spacing" => "0.04em",
-        "text-transform" => "uppercase", "margin-top" => "12px"),
+        "color" => "var(--bw-text-muted)", "font-size" => "var(--bw-font-size-xs)",
+        "white-space" => "nowrap"),
     CSS(".bt-install-cmd",
         "display" => "flex", "align-items" => "center",
-        "justify-content" => "space-between", "gap" => "8px",
-        "background" => "#0f172a", "color" => "#e2e8f0",
-        "font-family" => "ui-monospace, monospace", "font-size" => "var(--bw-font-size-ui)",
-        "padding" => "10px 12px", "border-radius" => "var(--bw-radius-sm)",
-        "margin-top" => "4px"),
+        "justify-content" => "space-between", "gap" => "6px",
+        "flex" => "1 1 auto", "min-width" => "0",
+        "background" => "var(--bw-bg-subtle)", "color" => "var(--bw-text)",
+        "font-family" => "ui-monospace, monospace", "font-size" => "var(--bw-font-size-xs)",
+        "padding" => "2px 3px 2px 8px", "border-radius" => "var(--bw-radius-sm)"),
     # One click selects the whole command, for copying it by hand.
     CSS(".bt-install-cmd code",
-        "white-space" => "pre", "overflow-x" => "auto", "user-select" => "all"),
+        "white-space" => "pre", "overflow-x" => "auto", "scrollbar-width" => "none", "user-select" => "all"),
     CSS(".bt-install-copy",
         "user-select" => "none",
-        "background" => "rgba(255,255,255,0.06)",
-        "color" => "#e2e8f0",
-        "border" => "1px solid rgba(255,255,255,0.12)",
-        "padding" => "4px 10px", "border-radius" => "4px",
-        "font-size" => "var(--bw-font-size-sm)", "cursor" => "pointer",
-        "transition" => "background 120ms"),
-    CSS(".bt-install-copy:hover",
-        "background" => "rgba(255,255,255,0.12)"),
+        "background" => "var(--bw-bg-panel)",
+        "color" => "var(--bw-text-muted)",
+        "border" => "1px solid var(--bw-border)",
+        "padding" => "1px 8px", "border-radius" => "4px",
+        "font-family" => "system-ui, sans-serif",
+        "font-size" => "var(--bw-font-size-xs)", "cursor" => "pointer",
+        "transition" => "color 120ms"),
+    CSS(".bt-install-copy:hover", "color" => "var(--bw-accent)"),
 
     # ── Responsive ───────────────────────────────────────────────────────────
     # Below ~560px is the "phone" branch. Each rule pairs with a non-mobile
@@ -1730,7 +1704,6 @@ const DashboardStyles = Bonito.Styles(
             "flex-direction" => "column",
             "align-items" => "flex-start",
             "gap" => "4px"),
-        CSS(".bt-tagline", "font-size" => "var(--bw-font-size-sm)"),
         # Section headings: h2 takes the full first row, action buttons
         # wrap onto a second row right-aligned. Without this, the buttons
         # squeeze in next to the tiny "PROJECTS" h2 and "+ New project"
@@ -1773,9 +1746,7 @@ const DashboardStyles = Bonito.Styles(
             "align-items" => "stretch",
             "gap" => "8px"),
         CSS(".bt-discover-actions",
-            "justify-content" => "flex-end"),
-        # Stats strip: tighter gap so the inline pills don't overflow
-        CSS(".bt-stats", "gap" => "12px")),
+            "justify-content" => "flex-end")),
 
 )
 
@@ -2121,303 +2092,34 @@ end
 # (`chat_title_input`, chat_title.jl) over the one `ProjectInfo.title`.
 
 """
-    dashboard_dom(session, state; current_view = nothing) → DOM
+    dashboard_dom(session, state; current_view = nothing, progress = nothing) → DOM
 
-Build the dashboard's DOM block. When `current_view` is provided (the
-unified app's view-selector observable), the project-creation flows
-auto-navigate to the new project's chat by setting it; otherwise creation
-just leaves the user on the dashboard.
+The dashboard: the workers with New project on top (`worker_strip`), and the
+person's widgets below (`widget_card`). `current_view` is the window's view
+selector, which a new project's chat and the widgets move; a dashboard on its own
+(`dashboard_app`) has none.
+
+Long work (a clone, an app's first start) reports into `progress`, the window's
+one progress card, so it stays readable after the user goes on to a chat.
 """
 function dashboard_dom(session::Bonito.Session, state::ServerState;
-                        current_view::Union{Observable{String},Nothing} = nothing,
-                        progress::Union{Observable,Nothing} = nothing)
-    error_obs = Observable("")
-
-    # Workers self-register over WS — no manual "Add worker" form.
-
-    # Where this dashboard's long-running work (sync, project import, GitHub
-    # clone) reports. In the app this is the WINDOW's one progress card
-    # (`pane.progress`, passed in by `unified_main`), so a sync started from the
-    # dashboard stays readable after the user switches to a chat. A standalone
-    # `dashboard_app` has no window, so it owns the observable and mounts its
-    # own `progress_overlay`. Either way there is exactly one card. See
-    # progress.jl.
+                       current_view::Union{Observable{String},Nothing} = nothing,
+                       progress::Union{Observable,Nothing} = nothing)
     busy = progress === nothing ? Observable{Any}(BUSY_IDLE) : progress
-
-    # ── Sync-to-server click handler ─────────────────────────────────────────
-    # Fired by the project card's "Sync to server" / "Re-sync" button. The
-    # actual transfer runs in the background; we update `busy` + notify(state.projects)
-    # so the global progress card and the project card both reflect the syncing state.
-    sync_request = Observable("")
-    on(session, sync_request) do pid
-        isempty(pid) && return
-        sync_request[] = ""           # reset so the same card can re-fire
-        haskey(state.projects[], pid) || return
-        p = state.projects[][pid]
-        p.backup_status === :syncing && return    # already in flight
-        @async begin
-            try
-                # busy_event!/busy_start! are best-effort (safe_set!): a JS
-                # hiccup updating the card must not abort the in-flight transfer.
-                busy_start!(busy, "Syncing $(p.name)")
-                sync_project_to_server!(state, p;
-                    on_progress = (stage, info) -> busy_event!(busy, stage, info))
-                safe_set!(error_obs, "")
-                busy_done!(busy, "Synced $(p.name)")
-            catch e
-                # The failure REPLACES the progress card rather than clearing it
-                # and writing somewhere else: what failed belongs where the user
-                # was already watching, and it stays there (with its full text,
-                # selectable and copyable) until they dismiss it.
-                bt = catch_backtrace()
-                @warn "sync_project_to_server! failed" project=p.name exception=(e, bt)
-                busy_fail!(busy, "Failed to sync $(p.name)", error_detail(e, bt))
-            end
-        end
-    end
-
-    # `picker_state` holds the worker_id whose picker form is currently
-    # visible (""  → none). The folder-picker instances themselves live on
-    # each WorkerCard (stable across re-renders because the card is stable).
-    picker_state = Observable("")
-    # Same pattern for the per-worker "From GitHub" form.
-    gh_state = Observable("")
-
-    # Discover panel — scan a worker for existing Claude Code sessions
-    discover_state   = Observable("")                       # worker name whose panel is open
-    discover_results = Observable(Dict{String,Any}[])
-    discover_busy    = Observable(false)
-    # NOTE: the session-pick sink used to live here as a shared `import_path`
-    # Observable interpolated into the per-card discover panel — but the panel
-    # renders in a different (sub-)session than this `dashboard_dom` scope, so
-    # the client lookup failed ("Key N not found" → null.notify → silent Resume
-    # failure). It now lives as a SESSION-LOCAL `pick` inside
-    # `render_discover_panel`, bridged to `do_import`. See worker_widget.jl.
-
-    function trigger_scan!(w_name::String)
-        discover_busy[]    = true
-        discover_results[] = Dict{String,Any}[]
-        @async begin
-            try
-                discover_results[] = scan_worker_sessions(state, w_name)
-            catch e
-                discover_results[] = [Dict{String,Any}("error" => sprint(showerror, e))]
-            finally
-                discover_busy[] = false
-            end
-        end
-    end
-
-    on(session, discover_state) do w_name
-        isempty(w_name) || trigger_scan!(w_name)
-    end
-
-    # Shared import path used by both the "discovered sessions" panel and
-    # the remote-folder picker. Name collisions across workers are no
-    # longer treated as a decision — each worker gets its own project with
-    # its own server_path mirror. The "merge / move" decision only matters
-    # at sync-time and is handled separately.
-    #
-    # Creating a chat is opening a chat: no progress card of its own. The view
-    # moves to the new chat as soon as the worker has confirmed the folder, and
-    # the chat's loading spinner (`ChatLoadingView`, then the transcript's)
-    # is the one thing on screen, the same as for a chat that already existed.
-    # It used to run through the window's progress card, "Importing X" and then
-    # "Imported X" for 4.5 s, on top of the new chat's own header controls.
-    # A failure still lands in that card: it is the one place an error can be
-    # read and copied.
-    #
-    # `importing` is the double-click latch (T16): two imports of one folder at
-    # once would make two chats. Set synchronously, before anything yields.
-    importing = Ref(false)
-    function do_import(w_name::String, path::String;
-                        name::Union{Nothing,String} = nothing,
-                        resume_session_id::Union{Nothing,String} = nothing,
-                        provider::Union{Nothing,String} = nothing,
-                        title::AbstractString = "")
-        importing[] && return nothing
-        importing[] = true
-        @async begin
-            try
-                @info "do_import: starting" worker=w_name path resume=resume_session_id
-                p = import_chat!(state, w_name, path; name, resume_session_id, provider, title)
-                @info "do_import: registered project, flipping view" id=p.id
-                error_obs[]      = ""
-                discover_state[] = ""
-                picker_state[]   = ""
-                current_view !== nothing && (current_view[] = p.id)
-            catch e
-                # Never swallow silently: surface to the UI AND the server log.
-                bt = catch_backtrace()
-                @warn "do_import failed" worker=w_name path resume=resume_session_id exception=(e, bt)
-                busy_fail!(busy, "Failed to create the chat", error_detail(e, bt))
-            finally
-                importing[] = false
-            end
-        end
-    end
-
-    # The session-pick handler (payload parse + busy-idle guard + do_import) now
-    # lives next to its SESSION-LOCAL `pick` observable in `render_discover_panel`
-    # (worker_widget.jl), bridged to this `do_import` — so the observable is
-    # registered in the same session that renders the panel.
-
-    # Per-worker "From GitHub" clone, bridged to the worker card's GitHub form.
-    # Only reachable from a worker card so `worker_name` is always concrete.
-    function do_github(w_name::String, url::String)
-        refuse_if_busy(busy, error_obs, "Can't clone right now") && return nothing
-        busy_start!(busy, "Opening from GitHub")
-        @async begin
-            try
-                p = create_project_from_github!(state, url;
-                    worker_name = w_name,
-                    progress    = (stage, info) -> busy_event!(busy, stage, info))
-                error_obs[] = ""
-                gh_state[]  = ""
-                # The clone needed the card (it takes a while, and no chat
-                # exists yet to show a spinner in). The chat opening is its
-                # result: the card goes, and the chat's own spinner takes over.
-                busy_clear!(busy)
-                current_view !== nothing && (current_view[] = p.id)
-            catch e
-                bt = catch_backtrace()
-                @warn "do_github failed" worker=w_name url exception=(e, bt)
-                busy_fail!(busy, "Failed to open from GitHub", error_detail(e, bt))
-            end
-        end
-        return nothing
-    end
-
-    # The per-worker picker form and discover panel are now rendered inside
-    # WorkerCard (see worker_widget.jl) and toggled via class binding —
-    # which means each card owns its own RemoteFolderPicker, persistent
-    # across re-renders without any dashboard-level dict.
-
-    # ── Stats strip ──────────────────────────────────────────────────────────
-    # Stats touch both worker counts and project counts → listen to both.
-    stats_strip = map(state.workers, state.projects) do workers, projects
-        mine     = [w for w in values(workers) if visible(state, w)]
-        online   = count(isopen, mine)
-        total    = length(mine)
-        n_proj   = count(p -> visible(state, p), values(projects))
-        n_active = count(p -> p.locked_by !== nothing && visible(state, p), values(projects))
-        sep()    = DOM.span("·"; class = "bt-stat-sep")
-        DOM.div(
-            DOM.div(
-                status_dot(online > 0 ? :online : (total == 0 ? :unknown : :offline)),
-                DOM.span("$online"; class = "bt-stat-value"),
-                DOM.span("/$total workers online"; class = "bt-stat-label"),
-                class = "bt-stat"),
-            sep(),
-            DOM.div(
-                DOM.span("$n_proj"; class = "bt-stat-value"),
-                DOM.span(n_proj == 1 ? "project" : "projects"; class = "bt-stat-label"),
-                class = "bt-stat"),
-            sep(),
-            DOM.div(
-                DOM.span("$n_active"; class = "bt-stat-value"),
-                DOM.span("active"; class = "bt-stat-label"),
-                class = "bt-stat"),
-            class = "bt-stats")
-    end
-
-    # ── Worker list ──────────────────────────────────────────────────────────
-    # Per-worker WorkerCard widgets, kept stable in `worker_cards` and fed to
-    # a KeyedList keyed on `worker_id`. Adding/removing workers diffs
-    # cleanly — only the affected cards mount/unmount. Worker info changes
-    # (status, name, subtitle) flow through derived Observables inside each
-    # card, so neighbours don't see any DOM churn.
-    worker_cards = Dict{String,WorkerCard}()
-    function get_worker_card(wid::AbstractString)
-        get!(worker_cards, String(wid)) do
-            WorkerCard(state, wid;
-                error_obs        = error_obs,
-                picker_state     = picker_state,
-                gh_state         = gh_state,
-                discover_state   = discover_state,
-                busy             = busy,
-                discover_busy    = discover_busy,
-                discover_results = discover_results,
-                do_import        = do_import,
-                do_github        = do_github,
-                trigger_scan     = trigger_scan!)
-        end
-    end
-    install_block = worker_install_block(state.auth, session, state)
-    # Drive the KeyedList off a derived Observable that yields a stable
-    # vector of WorkerCard instances (same widget objects across renders →
-    # same hash → no spurious unmount/remount).
-    worker_widgets_obs = map(state.workers) do workers
-        WorkerCard[get_worker_card(w.worker_id) for w in values(workers) if visible(state, w)]
-    end
-    worker_keyed_list = KeyedList(worker_widgets_obs;
-                                    key = c -> c.worker_id)
-    # Connected workers first (the real content), then the "add another"
-    # disclosure beneath them.
-    worker_list = DOM.div(
-        DOM.div(worker_keyed_list; class = "bt-cards"),
-        DOM.div(install_block; class = "bt-install-wrap"))
-
-    # ── Project list ────────────────────────────────────────────────────────
-    # The standalone dashboard "Projects" card list was removed: it duplicated
-    # the per-worker `▸ projects` tree (in each WorkerCard) and the left sidebar
-    # ("running on workers"). The only card-only feature was move-to-worker,
-    # which is being redesigned. Project creation stays on the dashboard via the
-    # + New project / + From GitHub buttons; the projects themselves live in the
-    # worker pills and the sidebar. (`sync_request` above
-    # remains defined for a future per-project sync control.)
-
-    # Top-of-page errors, for failures with no form on screen ("Register a
-    # worker before creating a project").
-    error_block = map(error_obs) do msg
-        isempty(msg) ? DOM.div() : DOM.div(msg; class = "bt-error")
-    end
-
-    # Everything that configures rather than runs (defaults, agent
-    # instructions, accounts) is on the Settings page; this is its door.
-    settings_link = current_view === nothing ? nothing :
-        DOM.button("Settings";
-            class = "bw-btn bw-btn-secondary bw-btn-sm bt-open-settings",
-            title = "Defaults, agent instructions, accounts",
-            onclick = js"event => $(current_view).notify($(SETTINGS_VIEW))")
-
-    apps = page_phase(() -> apps_section(session, state, current_view, busy), :apps)
-
-    # Layout — DOM only; the App() wrapper + global assets (DashboardStyles,
-    # ConnectionIndicator) live in the caller (unified_app or dashboard_app).
-    DOM.div(
-        DOM.div(
-            DOM.div(
-                DOM.h1(
-                    DOM.img(src = logo_svg(), alt = "", class = "bt-logo",
-                            draggable = "false"),
-                    "BonitoAgents"),
-                settings_link;
-                class = "bt-header-top"),
-            DOM.div("Multi-host orchestrator for agentic coding sessions";
-                    class = "bt-tagline"),
-            # Recent-chats overview — the header IS the landing overview: the
-            # last 6 chats as clickable cards (title, count, last prompts,
-            # last image), kept fresh via chat_signal/projects (overview.jl).
-            recent_chats_dom(session, state, current_view; progress = busy);
-            class = "bt-header"),
-        stats_strip,
-        error_block,
-
-        # The server's apps (apps.jl): a tile each, opening the app's chat.
-        apps,
-
-        DOM.div(DOM.h2("Workers"); class = "bt-section"),
-        worker_list;
-
-        class = "bt-dash")
+    opener = ProjectOpener(state, busy, current_view)
+    window = WidgetWindow(state, something(current_view, Observable("")), busy)
+    return DOM.div(
+        worker_strip(session, state, opener, widget_gallery(session, window)),
+        problem_line(session, opener),
+        page_phase(() -> widget_card(session, window), :widgets);
+        class = "bt-dash bt-dash-home")
 end
 
 """
     settings_dom(session, state; current_view = nothing, progress = nothing) → DOM
 
 The Settings page: chat defaults, copying a project to another worker, Debug
-BonitoAgents, the global agent instructions, and the account sections.
+BonitoAgents, the workers, the agents' rules, shared links and the accounts.
 `progress` is the window's progress card, as for `dashboard_dom`.
 """
 function settings_dom(session::Bonito.Session, state::ServerState;
@@ -2433,14 +2135,13 @@ function settings_dom(session::Bonito.Session, state::ServerState;
             settings_row("Defaults",
                 "Applied to new and unconfigured chats; a chat's own picks override.",
                 session_defaults_bar(session, state)),
-            # New project & GitHub clone live on the per-worker cards; Copy is
-            # here because it crosses workers.
             settings_row("Copy project",
                 "Snapshot a project's files onto another worker as a new project. " *
                 "To carry on a chat elsewhere, use that chat's ⋯ menu → Continue on.",
                 copy_ui.button),
             debug_section(session, state, current_view);
             class = "bt-card bt-settings"),
+        page_phase(() -> workers_section(session, state, ProjectOpener(state, busy, current_view)), :workers),
         rules_settings_section(session, state),
         page_phase(() -> shares_section(session, state), :shares),
         # Your account behind the proxy; accounts, invites and agent adapter
@@ -2613,51 +2314,8 @@ install_command_row(label::AbstractString, cmd::AbstractString) = DOM.div(
                 ($(COPY_TEXT_JS))(btn.parentNode.querySelector('code').textContent)
                     .then(() => say('Copied'), () => say('Copy failed'));
             }"""),
-        class = "bt-install-cmd"))
-
-# The "add a worker" block of the Workers section. On one machine's server only
-# this machine reaches it, so the plain install one-liner is the whole story; on
-# a network or behind the proxy each worker needs a credential first
-# (`worker_install_block(::Union{ProxyAuth,NetworkAuth}, …)` in accounts.jl).
-function worker_install_block(::LocalAuth, session::Bonito.Session, state::ServerState)
-    # The "no workers" install-instructions block lives as a sibling that
-    # toggles visibility based on workers-empty. Keeps the install snippet
-    # out of every render's hot path.
-    #
-    # OS-explicit routes — we already know the platform per row, so we hit
-    # /install.sh and /install.ps1 directly instead of relying on /install's
-    # User-Agent sniff to guess. Both wrappers verify `julia` is on PATH and
-    # then run the cross-platform install.jl. This snippet matches the
-    # worker-install hint the server banner + install_server.sh print verbatim.
-    base         = install_base_url(state)
-    install_unix = "curl -fsSL $base/install.sh | sh"
-    install_win  = "irm $base/install.ps1 | iex"
-    # Headline text reflects whether any workers have connected yet — but the
-    # install snippet itself is always visible, so adding more workers later
-    # doesn't require digging through docs.
-    install_headline = map(state.workers) do workers
-        isempty(workers) ? "No workers connected yet. Run on each agent machine:" :
-                           "Add another worker — run on the agent machine:"
-    end
-    # The install snippets are secondary once a worker is connected, so they
-    # live behind a disclosure (collapsed by default) and stop dominating the
-    # Workers card. During onboarding (no workers yet) it starts open so the
-    # commands are right there.
-    install_body = DOM.div(
-        DOM.div(install_headline;
-                style = Styles("color" => "var(--bw-text-muted)",
-                                "font-size" => "var(--bw-font-size-ui)",
-                                "margin-bottom" => "4px")),
-        install_command_row("Linux / macOS", install_unix),
-        install_command_row("Windows (PowerShell)", install_win);
-        class = "bt-install-block")
-    install_summary = DOM.summary(
-        DOM.span("Add another worker"; class = "bt-discover-title");
-        class = "bt-discover-header")
-    return isempty(state.workers[]) ?
-        DOM.details(install_summary, install_body; class = "bt-card bt-install-details", open = true) :
-        DOM.details(install_summary, install_body; class = "bt-card bt-install-details")
-end
+        class = "bt-install-cmd");
+    class = "bt-install-row")
 
 # One row of the Settings card: what it is (and why) on the left, the control
 # on the right. Rows wrap onto two lines when the pane is narrow.

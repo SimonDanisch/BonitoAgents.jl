@@ -137,8 +137,9 @@ browser already has. Behind a tunnel that includes a login page left open from
 a logged-out moment: it moves on to the dashboard as soon as another tab is
 logged in.
 
-Then, for each machine that should run agents, click **Add worker** on the
-dashboard and run the command it shows on that machine. The machine needs
+Then, for each machine that should run agents, open **Add a worker with a new
+token** on the dashboard, click **Add worker**, and run the command it shows on
+that machine. The machine needs
 `julia` on its PATH; the installer stops with a message if it is missing.
 
 ```bash
@@ -149,7 +150,7 @@ curl -fsSL https://team.example.com/install.sh | sh -s w-...
 & ([scriptblock]::Create((irm https://team.example.com/install.ps1))) w-...
 ```
 
-Each worker has its own credential; revoking it on the dashboard disconnects
+Each worker has its own credential; revoking it in Settings → Workers disconnects
 that machine. The installer puts the worker packages into a shared `@bonito-agents` Julia
 environment, registers the machine under a stable identity, and (on Linux)
 sets up a systemd user service so the worker survives reboots. The machine
@@ -159,17 +160,15 @@ installs the code revision the server is running.
 
 ## Your first project
 
-From the dashboard home:
+From the dashboard:
 
-- **Discover**: the worker scans for existing Claude Code sessions on that
-  machine. Any folder you have used `claude` in shows up and can be imported
-  with its conversation history.
-- **Pick a folder**: browse the worker's filesystem and turn any directory
-  into a project.
+- **New project**, or a click on a worker: browse the worker's filesystem and
+  turn any directory into a project.
 - **From GitHub**: clone a repository straight onto a worker.
 
-Discover, folder picking and cloning live on each worker's own card, so the
-machine is chosen before the folder is. **Copy project** (on the Settings page) is the
+In Settings → Workers, each worker's card lists the Claude Code sessions found on
+that machine. Any folder you have used `claude` in shows up and can be imported
+with its conversation history. **Copy project** (also in Settings) is the
 one that crosses machines: it snapshots a project's files onto another worker as
 a new project. To carry an existing chat elsewhere instead, with its files *and*
 the agent's memory, use that chat's ⋯ menu → *Continue on*.

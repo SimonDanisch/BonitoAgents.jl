@@ -40,22 +40,20 @@
     TK.clear_js_errors(s)
 
     @testset "dashboard is its own scroll container" begin
-        # A short, narrow viewport: whatever the shared server has accumulated
-        # (it soaks many chats → many sidebar entries + dashboard sections)
-        # comfortably exceeds 600px of dashboard content. Even an empty
-        # dashboard's header + stats + two section headers + the "+ New" forms
-        # overflow 600px once the worker/projects cards render, but to be robust
-        # we only assert the scroll *mechanism* is live, not an exact height.
+        # A short, narrow viewport, and Settings, the longer of the two pages of
+        # this class: its sections overflow 600px by far. Only the scroll
+        # *mechanism* is asserted, not a height.
+        TK.to_settings(s)
         TK.set_window_size(s, 480, 600)
         @test TK.wait_for(s, "dashboard mounted",
-            "!!document.querySelector('.bt-dash')"; timeout = 10) == true
+            "!!document.querySelector('.bt-view-settings .bt-dash')"; timeout = 10) == true
         sleep(0.4)
 
         scroll_info = TK.eval_js(s, """
             (() => {
-                const d = document.querySelector('.bt-dash');
+                const d = document.querySelector('.bt-view-settings .bt-dash');
                 if (!d) return null;
-                d.scrollTop = 200;          // try to scroll the dashboard
+                d.scrollTop = 200;          // try to scroll the page
                 return { scrollHeight: d.scrollHeight,
                          clientHeight: d.clientHeight,
                          scrollTop:    d.scrollTop };

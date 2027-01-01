@@ -23,10 +23,31 @@ pieces fit together.
   reads them there. ⋯ → Rules also shows exactly what the
   chat's agent is told. When you state a rule, the agent can propose it with
   `bt_rules`; it is kept only when you accept it on the card.
-
+- A question with explained choices shows the explanations, and each question of a
+  longer form has its own field for an answer of your own right below it. Those
+  fields all stood at the bottom of the card. Enter goes on to the next open
+  question and sends the answers after the last.
 - **Fork chat** in a chat's ⋯ menu: a new chat in the same folder with a copy of
   the whole history and the same agent settings, whose agent starts with an empty
   context and looks things up in the history when it needs them.
+- The **Breaks** app plans your day: work hours, lunch, and breaks after so many
+  minutes of work, on a timeline or by telling its chat. During a break every
+  BonitoAgents window is blocked by a cat on your keyboard, while your agents go
+  on working. Pet it five times to skip the break, or give it three fish for five
+  more minutes. A screensaver can take over once the mouse rests.
+- An app can put something over every window with `app_overlay`.
+- The dashboard is yours to arrange. It has a card of widgets you drag into place:
+  recent chats, apps, to-dos, today's breaks. The workers and **New project** are
+  one strip above it; everything else about workers moved to Settings → Workers.
+- **Pin** an app for good: on the dashboard, in the sidebar or next to a chat,
+  from the card of a `bt_share` link or from the file view. A pinned app goes on
+  after you close the browser, and starts again when its worker comes back.
+- An app can offer widgets (`app_widgets`, `app_widget`).
+- Folders have a file explorer, with thumbnails, previews, search and file
+  operations ([BonitoFiles](https://github.com/SimonDanisch/BonitoFiles.jl)). An
+  agent shows one in the chat with `bt_show`; the ▦ button in the file tree and a
+  click on a folder's path open one as a tab, and it can be pinned like an app.
+  Workers install it by themselves.
 - The sidebar has a search box: it finds chats by title (or folder), the open
   ones first, then every other one, the most recently used first: closed chats,
   chats never used, and the sessions the workers' scans found. A result opens
@@ -54,6 +75,14 @@ pieces fit together.
 
 ### Changed
 
+- The To-do app's list is a tree: any to-do can have to-dos below it, with a
+  priority and details, and a row can be edited with a click and dragged
+  somewhere else. A chat's agent adds, changes and checks off to-dos only below
+  its own entry, which sits below its project's; what chats had added to the
+  flat list moves there. **Triage** collects what needs a decision, and its
+  **Ask the agent** has the To-do chat's agent suggest priorities, merges and
+  items to drop, for you to accept. Finished to-dos move to an archive after a
+  week.
 - A message typed while the agent works now goes in between by default: after
   the agent's current step, without stopping the turn ("Queue in between", the
   former "Queue after current message"). "Queue when done" is the other choice.

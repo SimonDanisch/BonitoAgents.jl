@@ -421,17 +421,18 @@ const SHARED_LOCK = ReentrantLock()
     share_value(path) -> (holder, prefix)
 
 The parked value of the Julia file `path`, and the prefix of the bridge it is
-parked on.
+parked on. For a folder that is BonitoFiles' explorer on it.
 """
 function share_value(path::AbstractString)
     @lock SHARED_LOCK let
         parent = get_parent_session()
-        stamp = mtime(path)
+        # A folder's changes are the explorer's to follow.
+        stamp = isdir(path) ? 0.0 : mtime(path)
         cached = get(SHARED, path, nothing)
         if cached !== nothing && cached[1] == stamp && Bonito.get_session(parent, cached[2]) !== nothing
             return (cached[2], parent.id)
         end
-        value = Base.include(Module(:SharedApp), String(path))
+        value = isdir(path) ? explorer_app(path) : Base.include(Module(:SharedApp), String(path))
         if cached !== nothing
             old = Bonito.get_session(parent, cached[2])
             old === nothing || close(old)
@@ -440,6 +441,13 @@ function share_value(path::AbstractString)
         SHARED[String(path)] = (stamp, holder)
         return (holder, parent.id)
     end
+end
+
+# The session's environment has BonitoFiles (the worker's `files_env!`); only a
+# session that shows a folder loads it.
+function explorer_app(path::AbstractString)
+    files = Base.require(Main, :BonitoFiles)
+    return Base.invokelatest(getglobal(files, :explorer), String(path); layout = :contents)
 end
 
 # The public viewer may fetch only assets referenced by its own session tree.

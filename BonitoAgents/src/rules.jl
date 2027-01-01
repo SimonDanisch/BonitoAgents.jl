@@ -251,6 +251,10 @@ const RULES_STYLES = Styles(
         "color" => "var(--bw-text-muted)", "flex" => "1 1 auto", "min-width" => "0"),
     CSS(".bt-rules-preview pre", "max-height" => "40vh", "overflow" => "auto",
         "white-space" => "pre-wrap", "font-size" => "var(--bw-font-size-sm)"),
+    CSS(".bt-rule-proposal", "padding-top" => "var(--bw-space-2)"),
+    # The rule as it is kept, line breaks included, and all of it readable.
+    CSS(".bt-rule-text", "margin" => "0", "font" => "inherit", "line-height" => "1.5",
+        "white-space" => "pre-wrap", "overflow-wrap" => "anywhere"),
 )
 
 """
@@ -462,11 +466,24 @@ function Bonito.jsrender(session::Bonito.Session, c::RuleProposalCard)
         actions; class = "bt-rules-block bt-rule-proposal", var"data-proposal" = string(p.id)))
 end
 
+# The proposal a finished call made; `nothing` for a call that listed the rules.
+function proposal_id(m::RulesToolMsg, content)::Union{Int,Nothing}
+    tool_status(m) == "completed" || return nothing
+    text = reply_text(content)
+    isempty(text) && return nothing
+    id = get(JSON.parse(text), "proposal", nothing)
+    return id === nothing ? nothing : Int(id)
+end
+
 function render_tool_content(state::ServerState, m::RulesToolMsg, content, project_id::AbstractString)
     text = reply_text(content)
     isempty(text) && return render_tool_parts(state, m, content, project_id)
     tool_status(m) == "failed" && return CodeView(text; language = "plaintext")
-    reply = JSON.parse(text)
-    haskey(reply, "proposal") && return RuleProposalCard(state, Int(reply["proposal"]))
-    return CodeView(text; language = "json")
+    id = proposal_id(m, content)
+    return id === nothing ? CodeView(text; language = "json") : RuleProposalCard(state, id)
 end
+
+# A proposal asks the user something: its card is open without a click.
+auto_expand_body(m::RulesToolMsg, content) = proposal_id(m, content) !== nothing
+snap_summary(m::RulesToolMsg, snap) =
+    proposal_id(m, snap.content) === nothing ? content_summary_default(snap.content) : "a rule for you to decide on"

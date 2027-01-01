@@ -79,10 +79,10 @@
         @testset "Continue on worker B: a new chat there, the original stays on A" begin
             # ── A chat on worker A, created through the real UI ──────────────
             # A is the only worker while it is created: `new_chat` presses
-            # "+ Project" on a card, and with two cards which one follows the
+            # a worker's button, and with two workers which one follows the
             # worker list's order.
             @test TK.wait_for(server, "worker A online",
-                "(() => { const m = document.body.innerText.match(/(\\d+)\\s*\\/\\s*\\d+\\s*workers online/); return m && parseInt(m[1]) >= 1; })()";
+                "document.querySelectorAll('.bt-worker-chip').length >= 1";
                 timeout = 20) == true
             cwd = mktempdir()
             write(joinpath(cwd, "README.md"), "version 1: from A\n")

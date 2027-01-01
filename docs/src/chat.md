@@ -95,6 +95,25 @@ only the server's copy. Opening re-fetches exactly when the worker's copy
 changed, so you never get yesterday's file at a reused path; re-activating an
 already-open tab refreshes a clean buffer and never overwrites unsaved edits.
 
+## Folders
+
+A folder opens as a tab too, in the file explorer of
+[BonitoFiles](https://github.com/SimonDanisch/BonitoFiles.jl): thumbnails of
+pictures, videos, PDFs and 3D models, a preview, search, and copying, renaming or
+deleting files. There are three ways to it:
+
+- the agent shows one with `bt_show`: a card in the chat with its files, that
+  **Open in a tab** makes big;
+- the ▦ button on a folder in the project's file tree;
+- a click on a folder's path in the chat.
+
+A double click on a text or code file opens it in the editor above. Pictures,
+videos and 3D models open in the explorer's own preview.
+
+**Pin** on the card keeps the folder on your dashboard, in the sidebar or next to
+the chat. The explorer changes the files on the worker's disk, so it is only for
+people who can use that worker, and cannot be shared with a public link.
+
 ## Reviewing changes
 
 **Review changes** in the chat's ⋯ menu opens the project's git diff as a tab,

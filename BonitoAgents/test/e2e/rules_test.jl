@@ -46,30 +46,35 @@
 end
 
 # bt_rules: the user states a rule, the agent proposes it, and the user accepts
-# it on the card the call draws. It is then one of their rules, and the card
-# still says so after a reload.
+# it on the card the call draws. The card is open by itself and shows the whole
+# rule. It is then one of their rules, and the card still says so after a reload.
 @testitem "e2e:rules_proposal" setup = [SharedServer] tags = [:e2e] begin
     TK = SharedServer.TK
     s = SharedServer.server()
+    # Longer than a line, with a path that has no place to break.
+    RULE = "Never push without asking. " * "Before a design changes, read what was decided. "^6 *
+           "See `dev/" * "a_folder_with_a_long_name/"^12 * "DECISIONS.md`."
     s.agent_fn[] = msg -> occursin("remember", msg) ?
         Any[TK.mcp_call("bt_rules"; real_process = true, id = "rule-1", action = "propose",
-                        scope = "user", rule = "Never push without asking."), TK.end_turn()] :
+                        scope = "user", rule = RULE), TK.end_turn()] :
         Any[TK.text("ok"), TK.end_turn()]
     pid = TK.new_chat(s)
     pane = "document.querySelector('.bt-chatpane[data-pane-pid=\"$pid\"]')"
     card = "$pane?.querySelector('.bt-tool-msg[data-msg-id=\"rule-1\"]')"
-    # The card's body, expanded once.
-    proposal = """(() => {
-        const c = $card;
-        if (!c || !['completed', 'failed'].includes(c.querySelector('.bt-tool-status')?.textContent)) return null;
-        const h = c.querySelector('.bt-tool-header');
-        if (h && !c.dataset.probeExpanded) { c.dataset.probeExpanded = '1'; if (h.dataset.expanded !== 'true') h.click(); return null; }
-        return c.querySelector('.bt-rule-proposal');
-    })()"""
+    proposal = "$card?.querySelector('.bt-rule-proposal')"
     TK.send_message(s, "remember: never push without asking")
     @test TK.wait_for(s, "the proposal card", "!!$proposal && !!$proposal.querySelector('.bt-rule-accept')";
                       timeout = 90, describe = "$card?.textContent") == true
-    @test TK.eval_js(s, "$proposal.textContent.includes('Never push without asking.')")
+    @test TK.eval_js(s, "$proposal.querySelector('.bt-rule-text').textContent") == RULE
+    # All of it can be read: no line runs out of the card, and nothing is cut off below.
+    @test TK.eval_js(s, """(() => {
+        const range = document.createRange();
+        range.selectNodeContents($proposal.querySelector('.bt-rule-text'));
+        const text = range.getBoundingClientRect(), card = $card.getBoundingClientRect();
+        return text.height > 40 && text.left >= card.left && text.right <= card.right &&
+               text.top >= card.top && text.bottom <= card.bottom;
+    })()""") == true
+    @test TK.eval_js(s, "$card.querySelector('.bt-tool-summary').textContent") == "a rule for you to decide on"
     TK.eval_js(s, "$proposal.querySelector('.bt-rule-accept').click()")
     @test TK.wait_for(s, "accepted", "($proposal?.querySelector('.bt-rule-decided')?.textContent || '')" *
                       ".startsWith('Added to your rules')"; timeout = 30) == true

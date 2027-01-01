@@ -113,7 +113,7 @@ end
         TK.eval_js(b, "location.href = $(repr(z.h.url * "/")); true")
         TK.login!(b, carol)
         @test TK.signed_in_as(b) == "Signed in as Carol C (carol); groups: lab."
-        @test TK.wait_for(b, "the stats strip", "document.body.textContent.includes('/0 workers online')"; timeout = 30) == true
+        @test TK.wait_for(b, "no workers for her", "document.body.textContent.includes('No worker connected yet')"; timeout = 30) == true
         @test !any(in(("Accounts", "Invites", "Agent adapters")), TK.headings(b))
         @test TK.eval_js(b, "document.querySelectorAll('.bt-worker-cell').length") == 0
 
@@ -125,7 +125,7 @@ end
                           timeout = 60) == true
         @test TK.eval_js(b, "!!document.querySelector('.bt-worker-cell .bt-card-remove')") == false
         @test TK.eval_js(b, "!!document.querySelector('.bt-worker-cell .bt-card-name-edit')") == false
-        @test TK.eval_js(b, "[...document.querySelectorAll('.bt-worker-cell button')].some(b => b.textContent.includes('Project'))") == true
+        @test TK.eval_js(b, "document.querySelectorAll('.bt-worker-chip').length") == 1   # a click starts a project there
         # And her authenticator keeps working: out and in again with it.
         TK.logout!(b)
         TK.login!(b, carol)
@@ -162,11 +162,11 @@ end
         @test TK.eval_js(z, "clearInterval(window.__btWatch), window.__btWentOffline") == false
         # Two credentials now: the dev worker's, in use, and the new one, not yet.
         @test TK.wait_for(z, "both credentials listed",
-            "document.querySelectorAll('.bt-install-details .bt-admin-table tr').length === 3"; timeout = 30) == true
+            "document.querySelectorAll('.bt-worker-tokens .bt-admin-table tr').length === 3"; timeout = 30) == true
 
         # Revoking the dev worker's credential disconnects it, and Caddy keeps it out.
         TK.eval_js(z, """(() => {
-            const row = [...document.querySelectorAll('.bt-install-details .bt-admin-table tr')]
+            const row = [...document.querySelectorAll('.bt-worker-tokens .bt-admin-table tr')]
                 .find(r => r.cells.length > 1 && r.cells[1].textContent !== 'not connected yet' && r.querySelector('button'));
             row.querySelector('button').click(); return true; })()""")
         @test TK.wait_for(z, "the worker offline", "!!document.querySelector('.bt-worker-cell .bt-dot-offline')";

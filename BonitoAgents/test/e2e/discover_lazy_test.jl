@@ -41,6 +41,8 @@
         wid = first(keys(state.workers[]))
         seed!(state, wid; sessions = 300, folders = 30)
         TK.navigate(server, "/")
+        TK.wait_for(server, "the sidebar", "!!document.querySelector('.bt-side-item[data-project-id=\"settings\"]')"; timeout = 30)
+        TK.to_settings(server)
         @test TK.wait_for(server, "the worker's header", "!!document.querySelector('details.bt-discover-panel')"; timeout = 60) == true
         @test TK.wait_for(server, "the count in the header",
             "document.querySelector('.bt-discover-title').textContent === 'projects (30)'"; timeout = 15) == true
@@ -133,7 +135,7 @@
             @test TK.wait_for(server, "closed", "!$(folder("brandnew")).open"; timeout = 5) == true
             TK.eval_js(server, "$(folder("brandnew")).querySelector('.bt-new-thread').click(); true")
             @test TK.wait_for(server, "the chat", "!!document.querySelector('.bt-chatpane[aria-hidden=false] .bt-text-input')"; timeout = 30) == true
-            TK.to_dashboard(server)
+            TK.to_settings(server)
             @test TK.wait_for(server, "back home", "!document.querySelector('.bt-chatpane[aria-hidden=false]')"; timeout = 15) == true
             @test TK.eval_js(server, "$(folder("brandnew")).open") == false
         end

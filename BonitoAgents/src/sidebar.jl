@@ -642,7 +642,7 @@ function project_sidebar(session::Bonito.Session, state::ServerState,
     # Empty state is its own tiny reactive node: no state inside it, so
     # re-rendering it costs nothing and it cannot take a row down with it.
     empty_note = map(session, entries_obs) do rs
-        isempty(rs) ? DOM.div("No open chats yet — open one from the dashboard.";
+        isempty(rs) ? DOM.div("No open chats yet. Open one from the dashboard.";
                               class = "bt-side-empty") : DOM.span(; class = "bt-hidden")
     end
 
@@ -687,7 +687,7 @@ function project_sidebar(session::Bonito.Session, state::ServerState,
         end
     end
 
-    chats = DOM.div(KeyedList(entries_obs; key = c -> c.pid), empty_note;
+    chats = DOM.div(widget_rows(session, state, current_view), KeyedList(entries_obs; key = c -> c.pid), empty_note;
         class = map(s -> s ? "bt-side-chats bt-side-searching" : "bt-side-chats", session, searching))
     body = DOM.div(chats, DOM.div(results; class = "bt-side-results"); class = "bt-side-list")
 
@@ -1162,13 +1162,13 @@ const SidebarStyles = Bonito.Styles(
         "margin-left" => "6px", "font-size" => "var(--bw-font-size-xs)", "color" => "var(--bw-text-muted)",
         "overflow" => "hidden", "text-overflow" => "ellipsis"),
     # ⤓ download affordance: right-anchored, revealed on row hover.
-    CSS(".bt-tree-download",
+    CSS(".bt-tree-download, .bt-tree-explore",
         "flex" => "0 0 auto", "margin-left" => "auto",
         "padding" => "0 4px", "font-size" => "var(--bw-font-size-sm)", "line-height" => "1",
         "color" => "var(--bw-text-muted)",
         "opacity" => "0", "transition" => "opacity 80ms, color 80ms"),
-    CSS(".bt-tree-row:hover .bt-tree-download", "opacity" => "1"),
-    CSS(".bt-tree-download:hover", "color" => "var(--bw-accent)"),
+    CSS(".bt-tree-row:hover .bt-tree-download, .bt-tree-row:hover .bt-tree-explore", "opacity" => "1"),
+    CSS(".bt-tree-download:hover, .bt-tree-explore:hover", "color" => "var(--bw-accent)"),
     CSS(".bt-tree-empty",
         "padding" => "4px 12px", "font-size" => "var(--bw-font-size-xs)", "color" => "var(--bw-text-muted)"),
     # A folder (or the index) that could not be listed: why, muted, and a Retry.
@@ -1200,7 +1200,7 @@ const SidebarStyles = Bonito.Styles(
         CSS(".bt-sidebar:not(.bt-side-open) .bt-side-group",
             "font-size" => "0", "padding" => "0", "height" => "1px",
             "margin" => "6px 12px", "background" => "var(--bw-border)"),
-        # Same story for the "No open chats yet — open one from the
+        # Same story for the "No open chats yet. Open one from the
         # dashboard" empty state: a 56px column has no room for a sentence.
         CSS(".bt-sidebar:not(.bt-side-open) .bt-side-empty", "display" => "none"),
         # No search in the rail either; the open sidebar has it.
@@ -1352,6 +1352,9 @@ const UnifiedShellStyles = Bonito.Styles(
         "display" => "none", "flex-direction" => "column", "min-width" => "0",
         "pointer-events" => "auto"),
     CSS(".bt-chatpane[aria-hidden=false]", "display" => "flex"),
+    # The chat, in a pane it shares with widgets.
+    CSS(".bt-chat-beside", "flex" => "1 1 auto", "min-height" => "0", "min-width" => "0",
+        "display" => "flex", "flex-direction" => "column", "background" => "var(--bw-bg)"),
     CSS("@supports (content-visibility: hidden)",
         CSS(".bt-chatpane[aria-hidden=true]", "display" => "flex",
             "content-visibility" => "hidden", "pointer-events" => "none")),
@@ -1581,6 +1584,9 @@ struct ChatPaneRef
     # unified_main. ChatPaneRef is where the per-session ChatModel view is
     # created, so this is where the window-scoped pane attaches to it.
     plotpane :: Union{Nothing,PlotPane}
+    # The window, when widgets are pinned next to the chat: the pane is then a
+    # workspace of the chat and them. Otherwise `nothing`, and just the chat.
+    widgets  :: Union{Nothing,WidgetWindow}
 end
 
 # Render one kept-alive chat pane. The pane is absolutely positioned to fill the
@@ -1600,6 +1606,10 @@ function Bonito.jsrender(session::Bonito.Session, r::ChatPaneRef)
         view.plotpane = r.plotpane
         DOM.div(view; style = Styles("flex" => "1 1 auto", "min-height" => "0",
                                      "display" => "flex", "flex-direction" => "column"))
+    end
+    if r.widgets !== nothing
+        inner = widget_workspace(session, r.widgets, BesideChat(r.pid),
+                                 [Panel("chat", DOM.div(inner; class = "bt-chat-beside"); label = "Chat")])
     end
     pane = DOM.div(inner; class = "bt-chatpane", dataPanePid = r.pid,
                    var"aria-hidden" = "true", inert = true)
@@ -1622,8 +1632,9 @@ function Bonito.jsrender(session::Bonito.Session, r::ChatPaneRef)
     Bonito.jsrender(session, pane)
 end
 
-# The `current_view` of the Settings page. Every other value is "" (Home) or a
-# project id, which is 8 hex digits, so it cannot collide.
+# The `current_view` of the Settings page. Every other value is "" (Home), a
+# widget's page (`widget_view`) or a project id, which is 8 hex digits, so they
+# cannot collide.
 const SETTINGS_VIEW = "settings"
 
 # Render the main panel given the current view + the bonito session. Pulled out
@@ -1654,16 +1665,27 @@ function unified_main(session::Bonito.Session, state::ServerState,
     # ChatPaneRefs (same object per pid) give KeyedList a stable identity so it
     # preserves rather than rebuilds. A pid that's no longer cached (chat closed)
     # drops out of the list ⇒ KeyedList detaches its pane.
+    #
+    # A chat gets its pane anew when the first widget is pinned next to it. The
+    # pane then stays one with room for widgets until it is closed, so removing
+    # the last one does not load the chat again.
     alive = Observable(String[])
+    window = WidgetWindow(state, current_view, progress === nothing ? Observable{Any}(BUSY_IDLE) : progress)
     panes = Dict{String,ChatPaneRef}()
-    ref(pid) = get!(() -> ChatPaneRef(state, pid, pane), panes, pid)
-    chatpanes_obs = map(alive) do pids
+    function ref(pid)
+        r = get(panes, pid, nothing)
+        beside = !isempty(widgets_at(widget_board(state), BesideChat(pid)))
+        r === nothing || r.widgets !== nothing || !beside || (r = nothing)
+        return panes[pid] = something(r, ChatPaneRef(state, pid, pane, beside ? window : nothing))
+    end
+    chatpanes_obs = map(session, alive, state.widgets.boards) do pids, _
+        filter!(kv -> first(kv) in pids, panes)
         # LRU order chooses what to evict, not where panes sit in the DOM.
         # Reordering these absolutely stacked panes on every navigation moves
         # their fragments, resets scrolling and forces another full layout.
         ChatPaneRef[ref(pid) for pid in sort(pids) if haskey(state.chat_models, pid)]
     end
-    chats_host = DOM.div(KeyedList(chatpanes_obs; key = r -> r.pid);
+    chats_host = DOM.div(KeyedList(chatpanes_obs; key = r -> r.widgets === nothing ? r.pid : r.pid * "+widgets");
                          class = "bt-view bt-view-chats")
 
     # ── Overlay: the single, continuous load screen ──────────────────────────
@@ -1676,7 +1698,7 @@ function unified_main(session::Bonito.Session, state::ServerState,
     # now-removed per-chat curtain painted.)
     overlay = map(session, current_view, ls.settled) do pid, _
         p = get(state.projects[], pid, nothing)
-        if isempty(pid) || pid == SETTINGS_VIEW
+        if isempty(pid) || pid == SETTINGS_VIEW || is_widget_view(pid)
             DOM.div(; style = Styles("display" => "none"))
         elseif p !== nothing && !visible(state, p)
             # Someone else's chat: a member sees their own only.
@@ -1737,7 +1759,8 @@ function unified_main(session::Bonito.Session, state::ServerState,
         end
     end
 
-    container = DOM.div(dash_pane, settings_pane, chats_host, overlay_pane; class = "bt-main-views")
+    container = DOM.div(dash_pane, settings_pane, widget_pages(session, window), chats_host, overlay_pane;
+                        class = "bt-main-views")
 
     # Visibility: pure DOM toggling (no re-render, no teardown). Sets the active
     # pid on the container (so a freshly-added pane can self-init via its onload)
@@ -1752,6 +1775,10 @@ function unified_main(session::Bonito.Session, state::ServerState,
         if (dash) dash.style.display = (!pid) ? 'flex' : 'none';
         const settings = root.querySelector('.bt-view-settings');
         if (settings) settings.style.display = (pid === $(SETTINGS_VIEW)) ? 'flex' : 'none';
+        const widgets = root.querySelector('.bt-view-widgets');
+        if (widgets) widgets.style.display = (pid || '').startsWith('widget:') ? 'block' : 'none';
+        for (const p of root.querySelectorAll('.bt-widgetpane'))
+            p.style.display = p.dataset.panePid === pid ? 'flex' : 'none';
         // Per-pane visibility + an `onShown` ping on the one we just
         // revealed. The ping lets BonitoChat re-anchor to the bottom on
         // each open while followMode is on (user was at the bottom), and
@@ -1962,12 +1989,15 @@ function unified_page(state::ServerState, session::Bonito.Session, request)
         # behaviour (image dimensions, table sort, 3D mount) no matter how it
         # was delivered — a chat bubble's bt_show preview, a workspace panel,
         # or a node the workspace moved between them. See `file_view_driver`.
-        file_view_driver(session);
+        file_view_driver(session),
+        # What apps put over every window (`app_overlay`).
+        app_overlays(session, view);
         class = "bt-shell")
     # Wire the bt_show_app detach controller once the shell is in the DOM:
     # the per-tool #bt-slot-<id> / #bt-embed-<id> pairs it moves are all
     # descendants of the shell, guaranteed present by onload.
     Bonito.onload(session, shell, glue_js)
+    Bonito.onload(session, shell, folder_events(session, view, pane))
     # iOS home-screen icon.
     touch_icon_onload(session, shell)
     shell

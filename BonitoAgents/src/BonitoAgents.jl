@@ -47,6 +47,7 @@ bonito_asset(parts::AbstractString...) =
 include("identity.jl")         # User, LocalAuth/ProxyAuth: who is on the other end (the proxy authenticates)
 include("history_db.jl")       # every chat's transcript, tool bodies and ACP frames: one SQLite file
 include("history_import.jl")   # the per-chat files from before the database, imported once
+include("widget_board.jl")     # a person's widgets, as data: what, where, and the layout of a card
 include("state.jl")            # WorkerInfo, ProjectInfo, ServerState (single source of truth)
 include("job_progress.jl")     # durable job telemetry and its compact chat/sidebar views
 include("tunnel.jl")           # behind a tunnel: the login gate before every route
@@ -76,8 +77,9 @@ include("workspace_stage.jl")  # BonitoWidgets.Workspace stage + app detach cont
 include("persistence.jl")
 include("chat_icons.jl")        # durable, user-controlled chat image identities
 include("overview.jl")         # recent-chats overview cards (dashboard header)
-include("dashboard.jl")        # dashboard_app
-include("worker_widget.jl")    # WorkerCard widget (stable per worker_id, used by KeyedList)
+include("dashboard.jl")        # the dashboard and the settings page
+include("worker_strip.jl")     # the dashboard's top card: who is online, new project, install commands
+include("worker_widget.jl")    # WorkerCard: one worker in Settings (stable per worker_id, used by KeyedList)
 include("accounts.jl")         # worker credentials, accounts, adapter versions: the admin's controls
 include("passkeys.jl")         # passkeys made and kept on our own pages (behind a tunnel)
 include("session_widget.jl")   # SessionRow widget (one row per discovered Claude Code session)
@@ -91,18 +93,22 @@ include("history_search.jl")   # bt_history: agents search and read chats' histo
 include("rules.jl")            # the rules agents get: a user's, a folder's, the project's own
 include("diagnostics.jl")      # timings, browser tabs and their consoles, for the dev tools
 include("apps.jl")             # apps: permanent server parts with a chat, a pane and MCP tools of their own
+include("shares.jl")           # shared links: a markdown file or a Bonito app for anyone with the link
+include("pinned_apps.jl")      # the apps behind widgets made from a Julia file: started, watched, brought back
+include("folders.jl")          # a worker's folder in BonitoFiles' explorer: in a chat, as a tab, as a widget
+include("widgets.jl")          # widgets: the dashboard's card, the sidebar's entries, next to a chat
 include("plugins.jl")          # opt-in app packages discovered from the server environment
 include("apps/BonitoTodo/BonitoTodo.jl")  # the To-do app, written like an app package: public API only
+include("apps/BonitoBreaks/BonitoBreaks.jl")  # the Breaks app: a plan for the day, and a screen that enforces it
 include("remote_eval.jl")      # bt_julia_eval(worker = …): eval hosts on other workers, the per-chat switch
 include("remote_values.jl")    # remote_session(…): Julia values between a chat's session and another worker's
 include("processes.jl")        # the record of every process a chat runs; a restart ends them all
-include("shares.jl")           # shared links: a markdown file or a Bonito app for anyone with the link
 include("crash_recovery.jl")   # continue the chats a worker crash cut off mid-turn
 include("server.jl")           # serve()
 include("dev.jl")              # dev_server() — self-contained dev rig
 
 "The apps a server runs unless told otherwise (`serve(; apps)`)."
-const BUILTIN_APPS = (BonitoTodo.TodoApp,)
+const BUILTIN_APPS = (BonitoTodo.TodoApp, BonitoBreaks.BreaksApp)
 
 export serve, dev_server
 export AgentProvider, BinAgent, WorkerAgent
@@ -117,7 +123,7 @@ public AgentApp, AppContext, AppTool, Param, ToolScope, EveryChat, AppChat, AppK
        AppButton, AppCard, AppModal, AppUIStyles,
        AppCall, AppError,
        app_id, app_title, app_description, app_icon, app_tools, call_tool, chat_pane, app_briefing,
-       app_allowed,
+       app_allowed, app_overlay, AppWidget, app_widgets, app_widget, WidgetWindow, ask_app!, viewing_user,
        ChatHeader, ChatNotice, ChatTranscript, ChatComposer, ChatToolbar,
        ServerState, ProjectInfo, WorkerInfo, User, ChatFolder,
        caller_user, app_chat, chat_title, chat_folders, find_worker, start_chat!,

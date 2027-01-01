@@ -88,6 +88,7 @@ mutable struct Worker
     const sessions::Dict{WorkerLink.LinkChannel,AgentSession}   # by the channel it runs on
     const eval_hosts::Dict{String,Base.Process}                 # by project id
     const jobs::ProcessSupervisor
+    const files_lock::ReentrantLock                  # held while the explorer installs
     control::Union{WorkerLink.LinkChannel,Nothing}   # the control channel being served
     closed::Bool
     # Last: the link's handlers need the worker. The relay opens its channels on
@@ -99,7 +100,7 @@ mutable struct Worker
                 HarnessState(nothing, nothing, false, false, 0),
                 Dict{WorkerLink.LinkChannel,AgentSession}(), Dict{String,Base.Process}(),
                 ProcessSupervisor(joinpath(config.projects_root, ".bonitoagents-jobs", config.worker_id)),
-                nothing, false)
+                ReentrantLock(), nothing, false)
         w.link = new_link(w)
         w.relay = start_mcp_relay(w.link)
         w.jobs.publish = d -> publish_worker_process!(w, d)
@@ -287,7 +288,7 @@ function hello(w::Worker)
         # sends a request only to a worker that lists it, so an older one is
         # skipped instead of waited on (it ignores an unknown request unanswered).
         "capabilities"  => ["kill_processes", "watch_file", "watch_file_end", "managed_process", "sync_paths",
-                            "password_prompts", "replay_tail", "rule_files"],
+                            "password_prompts", "replay_tail", "rule_files", "files_env"],
     )
 end
 
@@ -314,6 +315,7 @@ function connected!(w::Worker, ack::AbstractDict)
         report_update!(w)
     spec = harness_spec_from_wire(get(ack, "harnesses", nothing))
     spec === nothing || schedule_harness_sync!(w, spec)
+    prepare_files_env!(w)
     announce_process_jobs!(w)
     return nothing
 end
@@ -496,6 +498,8 @@ function dispatch_command(w::Worker, ws, cmd::AbstractDict)
         @async handle_worker_state(w, ws, cmd)
     elseif t == "read_log"
         @async handle_read_log(ws, cmd)
+    elseif t == "files_env"
+        Base.errormonitor(@async handle_files_env(w, ws, cmd))
     elseif t == "debug_checkout"
         @async handle_debug_checkout(ws, cmd)
     elseif t == "harness_spec"

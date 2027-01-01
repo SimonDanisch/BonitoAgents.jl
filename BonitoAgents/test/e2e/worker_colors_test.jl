@@ -52,9 +52,10 @@
             if label == "phone"
                 # A long subtitle (CI's runner@host · /tmp/... root) ends in an
                 # ellipsis instead of running past the edge.
+                TK.to_settings(s)
                 @test TK.eval_js(s, """(() => {
                     document.querySelectorAll('.bt-card-meta > *').forEach(e => e.textContent = 'runner@a-long-host-name · ' + '/tmp/'.repeat(12));
-                    const right = document.querySelector('.bt-dash').getBoundingClientRect().right;
+                    const right = document.querySelector('.bt-view-settings .bt-dash').getBoundingClientRect().right;
                     return [...document.querySelectorAll('.bt-card-meta > *')].every(e => e.getBoundingClientRect().right <= right + 1); })()""") == true
             end
             TK.screenshot(s, joinpath(screenshots, "$label.png"))

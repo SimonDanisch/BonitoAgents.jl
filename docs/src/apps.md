@@ -153,7 +153,7 @@ BonitoAgents = {url = "https://github.com/SimonDanisch/BonitoAgents.jl.git", sub
 
 An app is for admins by default, because its state is the server's: only they
 see its tile, and only their chats get its tools. An app can let more people
-in with `app_allowed`. The dashboard's **Apps** section lists the tiles. The
+in with `app_allowed`. The dashboard's **Apps** widget lists the tiles. The
 first click on a tile asks which worker the app's chat runs on and creates it
 there, in a folder of its own (`bonitoagents-apps/<app>` under the worker's
 projects root). After that the tile opens the same chat. App chats are pinned
@@ -161,18 +161,54 @@ at the top of the sidebar, under **Apps**.
 
 ## The To-do app
 
-One to-do list for the whole server, shown above its chat's conversation.
+One to-do list for the whole server, next to its chat's conversation. Any to-do
+can have to-dos below it, as deep as you like.
 
-- **In the pane**: add an item, check it off, double-click its text to edit it,
-  remove it. **Start chat** asks the app chat's agent to start a chat for the
-  item: it looks through the folders your chats run in, picks the one the item
-  belongs to (or asks), and opens a new chat there with a prompt for it. The new
-  chat is linked from the item, and told which item it works on.
-- **From any chat**: every agent has `todo_list`, `todo_add` and `todo_done`, so
-  "add that as a to-do" or "check off the release notes" works in any chat. The
-  list shows which chat checked an item off, and its note.
+- **Yours** go anywhere. Add one at the top, or with **+** on a row below that
+  one (Tab goes one level deeper, Shift+Tab back up). A click on a to-do opens
+  it for editing: its text, details and priority. Drag a row by its grip to
+  move it, onto another one to put it below that. The list sorts by priority.
+- **A chat's** are below its own entry, which sits below its project's. Every
+  agent has `todo_list`, `todo_add`, `todo_update` and `todo_done`, so "add that
+  as a to-do" works in any chat. An agent reads the whole list and changes only
+  what is below its chat's entry, or below a to-do the chat was started for.
+- **Triage** collects what needs a decision: to-dos without a priority, those of
+  a deleted chat, and those nothing has happened with for 30 days. **Ask the
+  agent** has the To-do chat's agent go through the whole list and suggest
+  priorities, duplicates to merge and items to drop. Nothing changes until you
+  accept a suggestion.
+- **Archive** has what was finished more than a week ago, and what you removed.
+  It can be searched, and everything in it restored. Only **Delete** there
+  deletes a to-do.
+- **Start chat** asks the app chat's agent to start a chat for the item: it looks
+  through the folders your chats run in, picks the one the item belongs to (or
+  asks), and opens a new chat there with a prompt for it. The new chat is linked
+  from the item, and told which item it works on.
 
 The list is saved in the server's state directory (`apps/todo/todos.json`).
+
+## The Breaks app
+
+It plans your day and makes you take your breaks. While one runs, a cat lies on
+your keyboard: every BonitoAgents window you have open, on the phone too, shows
+the break screen and nothing behind it can be used. Your agents go on working.
+
+- **The plan** is on a timeline of the next seven days: your work hours, breaks at
+  a time of the day like lunch, and breaks after so many minutes of work. Drag a
+  break or the ends of your work hours along the line. A change counts for every
+  week, or with **Only Monday, Jan 4** for that one day.
+- **Work** is the time you use BonitoAgents. Being away for as long as a break
+  takes counts as one, and the clock starts again.
+- **The chat** next to the plan makes the rules for you: "lunch at one on Fridays",
+  "a longer break every fourth time", "nothing after four", "stop me at six".
+- **Getting past the cat**: pet it five times and the break is skipped. Three fish,
+  and it comes back in five minutes. **None for 1 h** and **None today** on the
+  plan keep breaks away beforehand, for a meeting.
+- **A screensaver** can take over once the mouse rests: northern lights, stars or
+  a cat. **Full screen** on the break screen covers the whole display.
+
+Everyone has a plan of their own. The plans are saved in the server's state
+directory (`apps/breaks/people.json`).
 
 ## A bigger example: BonitoCommunity
 
@@ -253,11 +289,13 @@ What else an app can define, all optional: `app_description` (its tile's
 details and setup dialog), `app_icon` (the path of its logo, a square SVG or PNG
 that ships with the package, e.g. `joinpath(@__DIR__, "logo.svg")`; without one
 its tile shows the first letter of its title), `app_briefing` (added to its chat
-agent's system prompt), `app_allowed` (who may use it; admins by default). A
+agent's system prompt), `app_allowed` (who may use it; admins by default),
+`app_overlay` (something over every window, whatever it shows, as the Breaks
+app's screen; `viewing_user(view)` is the person in front of the window). A
 tool's `scope` can also be a `ToolScope` of the app's own, with a method of
 `in_scope`.
 
-The chat widgets are components: `ChatHeader(view)`, `ChatNotice(view)`,
+The parts of a chat are components: `ChatHeader(view)`, `ChatNotice(view)`,
 `ChatTranscript(view)` (the messages), `ChatComposer(view)` and `ChatToolbar()`.
 Each can appear once per pane, anywhere in it. An app's own parts are Bonito
 components too: a struct with a `jsrender` method, and for more than a few lines
@@ -270,6 +308,29 @@ that, `src/apps/BonitoTodo/todo.js`). What an app can do with the server:
 
 The To-do app (`BonitoAgents.BonitoTodo`) is built exactly this way, as a
 module of BonitoAgents that uses only these names.
+
+### Widgets of an app
+
+An app can offer widgets, which people add to their dashboard, pin to their
+sidebar or put next to a chat (see [The Dashboard](@ref)). The To-dos and
+Today's breaks are such widgets. Name them in `app_widgets`, and render each with
+a method of `app_widget`:
+
+```julia
+using BonitoAgents: AppWidget, WidgetWindow
+
+BonitoAgents.app_widgets(::Notes) = [AppWidget(:latest, "Latest notes", "The last notes, newest first.")]
+
+BonitoAgents.app_widget(app::Notes, ::Val{:latest}, window::WidgetWindow) =
+    DOM.div(NotesList(app), AppButton("Summarise them";
+        onclick = _ -> ask_app!(window, app, "Summarise the notes.")))
+```
+
+`viewing_user(window)` is the person looking at it, `show_chat!(window, project)`
+shows a chat there, and `ask_app!(window, app, text)` sends `text` to the app's
+own chat and shows it. A widget gets the whole area of its place, from a narrow
+column next to a chat to a whole page, so give it a padding and let its content
+wrap. Its menu shows in the top right corner while the pointer is over it.
 
 ### Shared controls
 

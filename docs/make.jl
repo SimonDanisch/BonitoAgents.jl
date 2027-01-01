@@ -49,6 +49,7 @@ makedocs(
         "Build Your Own Apps" => "apps.md",
         "Concepts" => "concepts.md",
         "Guide" => [
+            "The Dashboard" => "dashboard.md",
             "The Chat" => "chat.md",
             "Workers & Machines" => "workers.md",
             "Agent Providers" => "providers.md",

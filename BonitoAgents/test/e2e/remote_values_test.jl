@@ -67,7 +67,7 @@
 
         @testset "values between a chat's session and another worker's" begin
             @test TK.wait_for(server, "worker A online",
-                "(() => { const m = document.body.innerText.match(/(\\d+)\\s*\\/\\s*\\d+\\s*workers online/); return m && parseInt(m[1]) >= 1; })()";
+                "document.querySelectorAll('.bt-worker-chip').length >= 1";
                 timeout = 20) == true
             cwd = mkpath(joinpath(mktempdir(), "valuesproj"))
             pid = TK.new_chat(server; cwd = cwd)

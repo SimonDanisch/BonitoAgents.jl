@@ -47,6 +47,9 @@ call_tool(app, Val(:name), call::AppCall) -> String | Dict   # one call of one o
 chat_pane(app, view) -> DOM node(s)                          # its chat's open pane
 app_briefing(app)      # markdown, appended to its chat's system prompt
 app_allowed(app, user) # who may use it (default: admins)
+app_overlay(app, view) # something over every window, or nothing
+app_widgets(app)       # Vector{AppWidget}: what people can put on their dashboard
+app_widget(app, Val(:name), window) -> DOM node              # one of them, on a page
 ```
 
 ### Its chat
@@ -82,8 +85,8 @@ column filling the pane), which is what ties the widgets to the chat: the
 chat's browser code finds the composer, lens bar and taskbar by searching the
 root from the message list. So each widget can appear once per pane, nested as
 deep as the layout wants, and the pane needs no other glue. The app's own parts
-are components too: the To-do list is `TodoPanel(app, view)`, whose `jsrender`
-maps the shared list into the tab's session (`map(f, session, app.todos)`) and
+are components too: the To-do list is a `TodoPanel`, whose `jsrender`
+maps the shared list into the tab's session (`map(f, session, app.list)`) and
 hands it, as data, to an ES6 module that draws it and sends the user's actions
 back on one Observable.
 
@@ -115,21 +118,76 @@ label, MyState)`).
 
 ### The To-do app
 
-`BonitoAgents/src/apps/BonitoTodo/` (the module and its browser code,
-`todo.js`). One list for the whole server, saved to
-`<state_dir>/apps/todo/todos.json` on every change. Ids are never reused.
+`BonitoAgents/src/apps/BonitoTodo/`: `list.jl` is the list as plain data,
+`tools.jl` what agents see, `pane.jl` and `todo.js` the panel. One list for the
+whole server, saved to `<state_dir>/apps/todo/todos.json` on every change. Ids
+are never reused.
 
-- Every chat's agent: `todo_list`, `todo_add`, `todo_done` (with a note). The
-  list records which chat added or checked off an item.
-- The app chat's agent also: `todo_remove`, `todo_projects` (the folders the
+The list is a tree. Next to the to-dos it has entries, which stand for a project
+folder or a chat and only hold to-dos: a chat's entry is below its project's.
+
+- Every chat's agent: `todo_list`, `todo_add`, `todo_update`, `todo_done`. It
+  reads everything and writes only below its own entry, or below a to-do the
+  chat was started for (`check_writable`), so the top level stays the user's.
+- The app chat's agent may change every to-do, and also has `todo_suggest` (a
+  proposal the user accepts or dismisses), `todo_projects` (the folders the
   user's chats run in, newest activity first, with their chats' titles) and
   `todo_start_chat` (a new chat in one of them, with a prompt; the chat is told
   which item it works on and is linked from it).
-- The pane is the ordinary chat with the list pinned between the header and the
-  messages: add, check off, edit (double click), remove, open a linked chat,
-  and "Start chat", which asks the app chat's agent in the user's name.
+- Triage is computed, not stored (`triage_reasons`): no priority, the chat was
+  deleted, untouched for 30 days, or a proposal waits. Finished items go to the
+  archive after a week (`tidy!`). Only the user deletes one, from there.
+- The pane has the list left of the conversation.
 
-Tests: `unit:todo_app` (the list, persistence, who sees which tool),
+### The Breaks app
+
+`BonitoAgents/src/apps/BonitoBreaks/`: `plan.jl` is a plan as plain data and the
+breaks it gives a day, `person.jl` one person's day as it goes (`tick!`), both
+with the time as an argument; `tools.jl` what its chat's agent can do; `pane.jl`
+and `planner.js` the plan's page; `screen.jl` and `screen.js` the break screen.
+
+- A break comes at a time of the day (`At`) or after so much work (`Every`), with
+  limits on top: weekdays, dates, a part of the day. A single day can have other
+  hours, leave a break out or have one of its own (`DayChange`).
+- The server decides, once a second while someone has a window open
+  (`watch!`; there is no task otherwise), and tells the windows when what they
+  show changes. A window reports that it is used, at most every 20 seconds.
+- The screen is `app_overlay`, which is part of every window: a modal
+  `<dialog>`, so the browser itself blocks everything behind it.
+
+Tests: `unit:breaks` (whole days in no time, and the tools), `e2e:breaks_app`.
+
+### Widgets
+
+A widget is where it comes from (`WidgetSource`: `RecentChats`, `AppTiles`,
+`AppPart(app, name)`, `AppFile(worker, path, env)`, `WorkerFolder(worker, path)`), a title and a place
+(`WidgetPlace`: `OnDashboard`, `InSidebar`, `BesideChat(chat)`). Everybody has a
+`WidgetBoard`: the widgets, and one `BonitoWidgets.Workspace` layout per place that
+has one. It is plain data (`widget_board.jl`), saved in `<state_dir>/widgets.json`.
+`widgets.jl` is what shows and changes it.
+
+- An app offers its own with `app_widgets` and renders them with `app_widget`,
+  which gets a `WidgetWindow` (the page's view of the server and the chat it shows).
+- An `AppFile` runs on its worker, in a share host used by pinned apps only
+  (`pinned_apps.jl`). There is one `PinnedApp` for all pages that show the same
+  file, with a state (`AppStarting`, `AppRunning`, `AppAway`, `AppFailed`) the
+  widget renders. The first page where it is visible starts it. It starts again
+  when the worker is back, the process died or the file changed. After an error it
+  is tried again with longer and longer pauses, while a page shows it.
+- A `WorkerFolder` is a `PinnedApp` too (both are `OnWorker`): BonitoFiles'
+  explorer, in the environment the worker installs for it (`files_env.jl` in
+  BonitoWorker, asked for with `files_env`). `folders.jl` shows the same one in a
+  chat's card and in a workspace tab. Not pinned, it ends ten minutes after the
+  last page that shows it.
+- Only a file or a folder can be pinned. A value in a chat's session could not come back.
+- With widgets next to a chat, the chat's pane is a `Workspace` of its own: the
+  chat, and the widgets. Deleting the chat removes them.
+
+### Tests
+
+`unit:widgets`, `e2e:widgets` (every place, a restarted worker, a dead Julia
+process, a broken file), `e2e:folders` (card, tab, file tree, widget), `unit:todo_list` (the tree), `unit:todo_app` (persistence, who sees
+which tool and may change what),
 `unit:app_platform` (an outside app, parameters, scopes, public names only),
 `unit:mcp_ctrl` (the tools over the real control channel), `e2e:todo_app`.
 

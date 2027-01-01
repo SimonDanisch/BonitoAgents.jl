@@ -80,6 +80,19 @@
         @test isempty(state.chat_models)
     end
 
+    @testset "a closed chat's card says what its transcript says" begin
+        state = newstate()
+        prompts = ["one", "two", "<system-reminder>x</system-reminder>", "three",
+                   "[Request interrupted by user]", "four"]
+        p = seed_chat!(state, "closed01", "closed", prompts)
+        history = BT.ChatHistory(state.db, p.id)
+        BT.append_message!(history, BT.message_row(BT.AgentMsg("a", "answer")))
+        card = only(BT.recent_chat_cards(state))
+        msgs = BT.load_history(history)
+        @test card.msg_count == length(msgs) == 7
+        @test card.snippets == overview_snippets(msgs) == ["two", "three", "four"]
+    end
+
     @testset "chat image is a durable identity, changed only by an explicit pick" begin
         state = newstate()
         p = seed_chat!(state, "imgproj01", "imgchat", String[])

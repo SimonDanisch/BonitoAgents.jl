@@ -254,15 +254,15 @@ const BT = BonitoAgents
                 end
                 names = [t["name"] for t in rpc("tools/list", Dict{String,Any}())["result"]["tools"]]
                 @test "bt_julia_eval" in names
-                @test all(in(names), ("todo_list", "todo_add", "todo_done"))
+                @test all(in(names), ("todo_list", "todo_add", "todo_update", "todo_done"))
                 @test !("todo_start_chat" in names)
 
                 call(tool, args) = rpc("tools/call", Dict{String,Any}("name" => tool, "arguments" => args,
                                        "_meta" => Dict("claudecode/toolUseId" => "toolu_1")))
                 r = call("todo_add", Dict("text" => "From the wire"))["result"]
                 @test r["isError"] == false
-                @test r["content"][1]["text"] == "Added to-do #1."
-                t = only(state.apps["todo"].todos[])
+                @test startswith(r["content"][1]["text"], "Added to-do #3 below ")
+                t = last(state.apps["todo"].list[].todos)
                 @test (t.text, t.added_by) == ("From the wire", "ctrl-proj")
 
                 bad = call("todo_done", Dict("todo_id" => 99))["result"]

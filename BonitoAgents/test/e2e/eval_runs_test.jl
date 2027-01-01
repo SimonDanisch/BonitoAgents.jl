@@ -90,7 +90,7 @@
         TK.open_browser(server)
         state = server.h.state
         @test TK.wait_for(server, "worker A online",
-            "(() => { const m = document.body.innerText.match(/(\\d+)\\s*\\/\\s*\\d+\\s*workers online/); return m && parseInt(m[1]) >= 1; })()";
+            "document.querySelectorAll('.bt-worker-chip').length >= 1";
             timeout = 20) == true
         pid = TK.new_chat(server; cwd = cwd)
         TK.add_worker!(server; name = "worker-b")

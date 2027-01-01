@@ -97,6 +97,61 @@ as asked.
 """
 function call_tool end
 
+"""
+    app_overlay(app, view::ServerState) -> renderable | nothing
+
+Something the app puts over every BonitoAgents window, whatever it shows: a
+note, a dialog, a screen that blocks it. `view` is that window's view of the
+server, and `viewing_user(view)` the person in front of it. It is rendered once
+per window, next to the page's content, so it positions itself. `nothing`, the
+default, adds nothing. Only the windows of people who may use the app get it
+([`app_allowed`](@ref)).
+"""
+app_overlay(::AgentApp, ::ServerState) = nothing
+
+"""
+    viewing_user(view) -> User
+
+The person in front of a window: `view` is what the window's [`chat_pane`](@ref),
+[`app_overlay`](@ref) or [`app_widget`](@ref) got.
+"""
+viewing_user(view::ServerState) = view.user::User
+viewing_user(view::ChatModel) = viewing_user(view.viewer)
+
+"""
+    AppWidget(name, title, description = "")
+
+A widget an app offers ([`app_widgets`](@ref)): `name` is the app's own for it,
+`title` its tab, `description` a line for the dialog people add it from.
+"""
+struct AppWidget
+    name::Symbol
+    title::String
+    description::String
+end
+AppWidget(name, title::AbstractString, description::AbstractString = "") =
+    AppWidget(Symbol(name), String(title), String(description))
+
+"""
+    app_widgets(app) -> Vector{AppWidget}
+
+The widgets people can add to their dashboard, pin to their sidebar or next to a
+chat. Offered to those who may use the app ([`app_allowed`](@ref)).
+"""
+app_widgets(::AgentApp) = AppWidget[]
+
+"""
+    app_widget(app, Val(name), window) -> renderable
+
+One of the app's widgets on a page. `window` is the window it is in:
+`viewing_user(window)` is the person in front of it, `show_chat!(window, pid)`
+shows a chat there, and `ask_app!(window, app, text)` asks the app's agent. It
+gets the whole area of its place, up to the edges, and scrolls when it is larger.
+The widget's menu shows in the top right corner; a button there can keep
+`var(--bt-corner, 0px)` away from the right edge.
+"""
+function app_widget end
+
 # `chat_pane(app, view)` is in chat.jl, next to the ordinary layout and the
 # chat's widgets (`ChatHeader`, `ChatTranscript`, ...).
 
@@ -556,34 +611,54 @@ function app_prompt_appendix(server::ServerState, p::ProjectInfo)
     return app === nothing ? "" : app_briefing(app, p.app_key)
 end
 
-# ── the dashboard's Apps section ────────────────────────────────────────────
+# ── over every window ───────────────────────────────────────────────────────
+
+# The apps' overlays for one window. An app loaded later adds its own then; the
+# ones that are there stay as they are.
+function app_overlays(session::Bonito.Session, state::ServerState)
+    shown = Set{String}()
+    host = DOM.div(; class = "bt-app-overlays")
+    function fresh()
+        apps = filter(a -> !(app_id(a) in shown) && app_allowed(a, viewing_user(state)), sorted_apps(state.apps))
+        foreach(a -> push!(shown, app_id(a)), apps)
+        return filter(!isnothing, [app_overlay(a, state) for a in apps])
+    end
+    first_ones = fresh()
+    on(session, state.apps.changed) do _
+        foreach(fresh()) do overlay
+            Bonito.dom_in_js(session, DOM.div(overlay), js"node => $(host).append(node)")
+        end
+    end
+    return DOM.div(first_ones, host)
+end
+
+# ── the Apps widget ─────────────────────────────────────────────────────────
 
 """
-    apps_section(session, state, current_view, busy) -> DOM | nothing
+    apps_section(session, state, current_view, busy) -> DOM
 
-The dashboard's Apps section: a heading and a grid of tiles, logo and title,
+The server's apps: a grid of tiles, logo and title,
 with the details on hover. A click opens the app's chat. Before the chat exists
 a dialog asks first which worker it runs its agent on; after, the click just
 opens it. Opening reports into `busy`, the window's progress card. It follows
 the server's apps, so an app a chat loads (`load_app!`) appears without a reload.
 """
 function apps_section(session::Bonito.Session, state::ServerState,
-                      current_view::Union{Observable{String},Nothing}, busy::Observable)
-    current_view === nothing && return nothing
-    # The server's own view (no user, tests' standalone dashboards) is an admin's.
-    allowed(app) = state.user === nothing || app_allowed(app, state.user)
-    # The block itself is static: the dashboard caps the width of its direct
-    # children, which a reactive child (Bonito's fragment) would escape.
+                      current_view::Observable{String}, busy::Observable)
     return DOM.div(AppsStyles, map(session, state.apps.changed) do _
-        apps = filter(allowed, sorted_apps(state.apps))
-        isempty(apps) && return DOM.div()
+        apps = filter(app -> may_use(state, app), sorted_apps(state.apps))
+        isempty(apps) && return DOM.div("No apps on this server."; class = "bt-widget-note")
         tiles = [app_tile(session, state, app, current_view, busy) for app in apps]
         # The dialogs outside the grid: a tile's hover state must not reach them.
-        DOM.div(DOM.div(DOM.h2("Apps"); class = "bt-section"),
-                DOM.div(first.(tiles); class = "bt-apps"),
-                last.(tiles))
+        DOM.div(DOM.div(first.(tiles); class = "bt-apps"), last.(tiles))
     end; class = "bt-dash-apps")
 end
+
+const HIDE_APP_DETAILS = js"""event => {
+    const t = event.currentTarget;
+    clearTimeout(t.btDetails);
+    t.querySelector('.bt-app-details').hidePopover();
+}"""
 
 # One app's tile and its setup dialog.
 function app_tile(session::Bonito.Session, state::ServerState, app::AgentApp,
@@ -625,12 +700,23 @@ function app_tile(session::Bonito.Session, state::ServerState, app::AgentApp,
             onclick = js"event => $(clicked).notify(true)"),
         app_details(session, app, runs_on);
         class = "bt-app-tile", dataApp = app_id(app),
-        # Near the window's right edge the details open leftwards.
+        # The details, after a short pause so a passing pointer doesn't flash
+        # them: over everything (a popover), since the widget the tiles are in
+        # would cut them off; below the tile, or above it where there's no room.
         onmouseenter = js"""event => {
             const t = event.currentTarget, d = t.querySelector('.bt-app-details');
-            t.classList.toggle('bt-app-flip',
-                t.getBoundingClientRect().left + d.offsetWidth > document.documentElement.clientWidth - 8);
-        }""")
+            clearTimeout(t.btDetails);
+            if (matchMedia('(hover: none)').matches) return;
+            t.btDetails = setTimeout(() => {
+                if (!t.isConnected) return;
+                d.showPopover();
+                const r = t.getBoundingClientRect(), page = document.documentElement;
+                d.style.left = Math.max(8, Math.min(r.left, page.clientWidth - d.offsetWidth - 8)) + 'px';
+                const below = r.bottom + 6 + d.offsetHeight < page.clientHeight;
+                d.style.top = Math.max(8, below ? r.bottom + 6 : r.top - 6 - d.offsetHeight) + 'px';
+            }, 300);
+        }""",
+        onmouseleave = HIDE_APP_DETAILS, onclick = HIDE_APP_DETAILS)
     return tile => dialog
 end
 
@@ -648,7 +734,7 @@ function app_details(session::Bonito.Session, app::AgentApp, runs_on::Observable
         isempty(w) ? "Not set up yet: a click picks the worker its chat runs on." :
                      "Its chat runs on $w."
     end; class = "bt-app-details-where"))
-    return DOM.div(parts; class = "bt-app-details", role = "tooltip")
+    return DOM.div(parts; class = "bt-app-details", role = "tooltip", popover = "manual")
 end
 
 # The setup dialog: what the app is, and the worker its chat will run on.
@@ -732,24 +818,17 @@ const AppsStyles = Styles(
     CSS(".bt-app-title", "font-weight" => "600", "font-size" => "var(--bw-font-size-ui)", "margin-top" => "4px"),
     CSS(".bt-app-status", "font-size" => "var(--bw-font-size-xs)", "color" => "var(--bw-text-muted)"),
 
-    # The details: under the tile, after a short pause so a passing pointer
-    # doesn't flash them; not on touch screens, which have no hover (the setup
-    # dialog says the same).
+    # The details; not on touch screens, which have no hover (the setup dialog
+    # says the same).
     CSS(".bt-app-details",
-        "position" => "absolute", "top" => "calc(100% + 6px)", "left" => "0", "z-index" => "30",
+        "position" => "fixed", "inset" => "auto", "margin" => "0", "color" => "var(--bw-text)",
         "width" => "min(300px, calc(100vw - 32px))", "box-sizing" => "border-box",
         "padding" => "12px 14px",
         "background" => "var(--bw-bg-panel)",
         "border" => "1px solid var(--bw-border-strong)", "border-radius" => "var(--bw-radius)",
         "box-shadow" => "var(--bw-shadow-md)",
         "font-size" => "var(--bw-font-size-sm)", "line-height" => "1.45",
-        "opacity" => "0", "visibility" => "hidden", "pointer-events" => "none",
-        "transition" => "opacity 120ms ease, visibility 0s linear 120ms"),
-    CSS(".bt-app-tile:hover .bt-app-details, .bt-app-tile:focus-within .bt-app-details",
-        "opacity" => "1", "visibility" => "visible",
-        "transition" => "opacity 120ms ease 300ms, visibility 0s linear 300ms"),
-    CSS(".bt-app-flip .bt-app-details", "left" => "auto", "right" => "0"),
-    CSS("@media (hover: none)", CSS(".bt-app-details", "display" => "none")),
+        "pointer-events" => "none"),
     CSS(".bt-app-details-title", "font-weight" => "600", "font-size" => "var(--bw-font-size-ui)"),
     CSS(".bt-app-details-desc", "margin" => "4px 0 0", "color" => "var(--bw-text)"),
     CSS(".bt-app-details-label", "margin-top" => "8px", "color" => "var(--bw-text-muted)",

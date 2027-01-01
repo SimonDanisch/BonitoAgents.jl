@@ -495,6 +495,7 @@ function serve_eval_bridge(state::ServerState, ws::WorkerLink.LinkChannel, proje
         @lock eb.wlock begin
             eb.ws === ws && (eb.ws = nothing)
         end
+        pinned_bridge_closed!(state, eb.prefix)
     end
     return
 end
@@ -529,6 +530,7 @@ function teardown_eval_bridge!(state::ServerState, project_id::AbstractString)
     eb === nothing && return nothing
     # A share host's bridge (shares.jl) leaves the login gate's list with it.
     lock(() -> delete!(state.shares.bridges, eb.prefix), state.shares.lock)
+    lock(() -> delete!(state.widgets.bridges, eb.prefix), state.widgets.lock)
     fail_pending!(eb, "eval bridge torn down (worker session ended)")
     # Don't swallow the asset-host close failure (T12) — mirror the sibling at
     # the worker-replace path which logs it. The bridge is being retired either

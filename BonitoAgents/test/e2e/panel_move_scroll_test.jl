@@ -55,7 +55,8 @@
         const c = $(C); if (!c) return null;
         const panel = c.closest('.bw-ws-panel'); if (!panel) return 'no-panel';
         const parent = panel.parentElement, next = panel.nextSibling;
-        const park = document.querySelector('.bw-ws-parking') ||
+        // The parking of the panel's own workspace: the dashboard has one, too.
+        const park = panel.closest('.bw-ws-chrome')?.parentElement.querySelector(':scope > .bw-ws-parking') ||
                      parent.appendChild(document.createElement('div'));
         park.appendChild(panel);              // detach → scrollTop dies here
         parent.insertBefore(panel, next);     // re-place

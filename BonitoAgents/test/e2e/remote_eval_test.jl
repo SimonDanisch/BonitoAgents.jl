@@ -61,10 +61,10 @@
         state = server.h.state
 
         @testset "remote julia: off by default, on by the header switch" begin
-            # The chat is created while worker A is the only worker (which card
-            # `new_chat` presses "+ Project" on follows the worker list's order).
+            # The chat is created while worker A is the only worker (which one
+            # `new_chat` picks follows the worker list's order).
             @test TK.wait_for(server, "worker A online",
-                "(() => { const m = document.body.innerText.match(/(\\d+)\\s*\\/\\s*\\d+\\s*workers online/); return m && parseInt(m[1]) >= 1; })()";
+                "document.querySelectorAll('.bt-worker-chip').length >= 1";
                 timeout = 20) == true
             cwd = mkpath(joinpath(mktempdir(), "remoteproj"))
             pid = TK.new_chat(server; cwd = cwd)

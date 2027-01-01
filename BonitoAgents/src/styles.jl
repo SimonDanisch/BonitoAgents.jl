@@ -342,7 +342,7 @@ function page_load_report(session::Bonito.Session; give_up::Real = 60)
         // Usable: connected, and a chat on screen shows its rows.
         const check = () => {
             const view = document.querySelector('.bt-main-views')?.dataset.activeView || '';
-            const onChat = view !== '' && view !== $(SETTINGS_VIEW);
+            const onChat = view !== '' && view !== $(SETTINGS_VIEW) && !view.startsWith('widget:');
             if ('connected' in t && (!onChat || 'chat_settled' in t)) send('ready');
         };
         const led = document.querySelector('.bt-conn-led');
@@ -3136,12 +3136,39 @@ const ChatStyles = Bonito.Styles(
         "border-color" => "var(--bw-accent)",
         "background" => "rgba(59,130,246,0.12)",
         "color" => "var(--bw-accent-hover)"),
-    # Question-form extras (AskUserQuestion): per-question label for
-    # multi-question forms, the free-text "Other" box, and the action row.
-    CSS(".bt-question-field-label",
-        "font-size" => "var(--bw-font-size-ui)",
+    # Question-form extras (AskUserQuestion): one block per question (what it
+    # asks, its options, its free-text "Other" box), and the action row.
+    CSS(".bt-question-field",
+        "display" => "flex", "flex-direction" => "column", "gap" => "8px",
+        "min-width" => "0"),
+    CSS(".bt-question-field + .bt-question-field",
+        "border-top" => "1px solid var(--bw-border)",
+        "padding-top" => "12px", "margin-top" => "2px"),
+    CSS(".bt-question-head",
+        "display" => "flex", "flex-wrap" => "wrap", "align-items" => "baseline",
+        "gap" => "4px 8px"),
+    CSS(".bt-question-tag",
+        "font-size" => "var(--bw-font-size-sm)", "font-weight" => "600",
         "color" => "var(--bw-text-muted)",
-        "margin-top" => "2px"),
+        "background" => "var(--bw-bg)",
+        "border" => "1px solid var(--bw-border)",
+        "border-radius" => "var(--bw-radius-sm)",
+        "padding" => "1px 7px"),
+    CSS(".bt-question-ask",
+        "font-size" => "var(--bw-font-size)", "font-weight" => "500",
+        "line-height" => "1.45", "color" => "var(--bw-text)",
+        "overflow-wrap" => "anywhere"),
+    CSS(".bt-question-list",
+        "flex-direction" => "column", "gap" => "6px"),
+    CSS(".bt-question-list .bt-permission-btn",
+        "display" => "flex", "flex-direction" => "column", "gap" => "2px",
+        "align-items" => "flex-start", "text-align" => "left",
+        "border-radius" => "var(--bw-radius-sm)",
+        "padding" => "8px 12px"),
+    CSS(".bt-question-what",
+        "font-weight" => "400", "line-height" => "1.45",
+        "color" => "var(--bw-text-muted)",
+        "overflow-wrap" => "anywhere"),
     CSS("input.bt-question-text",
         "border" => "1px solid var(--bw-border-strong)",
         "border-radius" => "var(--bw-radius-sm)",

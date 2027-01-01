@@ -1306,6 +1306,12 @@ mutable struct RulesToolMsg <: MCPToolMsg
     tool_name::String
 end
 
+# `bt_share`: the link it made, to open, copy, and for an app to pin (shares.jl).
+mutable struct ShareToolMsg <: MCPToolMsg
+    message::Message
+    server::String
+end
+
 # Text that becomes a tool's title: one line without backticks, because the history
 # keeps a title on one line between backticks.
 one_line_title(t::AbstractString) = String(strip(replace(replace(t, '`' => ""), r"\s+" => " ")))
@@ -1397,6 +1403,7 @@ const MCP_MSG_TYPES = Dict{String,DataType}(
     "bt_progress"            => JsonToolMsg,
     "bt_history"             => JsonToolMsg,
     "bt_rules"               => RulesToolMsg,
+    "bt_share"               => ShareToolMsg,
     "bt_dev_inspect"         => JsonToolMsg,
     "bt_dev_logs"            => JsonToolMsg,
     "bt_dev_memory"          => JsonToolMsg,
@@ -1491,7 +1498,7 @@ function restored_tool_msg(kind::AbstractString, name::AbstractString, message::
 end
 restored_tool_msg(::Type{<:MCPToolMsg}, kind, name, message) =
     builtin_msg_type(kind, name)(message)
-function restored_tool_msg(T::Type{<:Union{ProcessToolMsg,JsonToolMsg,RulesToolMsg}}, kind, name, message)
+function restored_tool_msg(T::Type{<:Union{ProcessToolMsg,JsonToolMsg,RulesToolMsg,ShareToolMsg}}, kind, name, message)
     title = message.title
     m = build_mcp_msg(T, message, "", name)
     m.message.title = title
@@ -2341,6 +2348,7 @@ tool_key(::TaskToolMsg)     = "Task"
 tool_key(m::Union{GenericMCPToolMsg,JsonToolMsg,RulesToolMsg}) = m.tool_name
 tool_key(m::ProcessToolMsg)          = m.tool
 tool_key(::ShowToolMsg)              = "bt_show"
+tool_key(::ShareToolMsg)             = "bt_share"
 tool_key(::JuliaEvalToolMsg)         = "bt_julia_eval"
 tool_key(::JuliaContinueToolMsg)     = "bt_julia_continue"
 tool_key(::JuliaInterruptToolMsg)    = "bt_julia_interrupt"
@@ -3998,6 +4006,8 @@ function shown_file(state::ServerState, project_id::AbstractString,
     show_text = find_show_reference(content)
     if show_text !== nothing
         path = parse_show_path(show_text)
+        path === nothing || parse_show_mime(show_text) != "inode/directory" ||
+            return ShownFolder(state, String(project_id), path)
         path === nothing || return ShowTool(state, String(project_id), String(cwd), path)
     end
     for c in content
@@ -5173,6 +5183,7 @@ end
 #     about to ship, so we don't re-load from cache/disk.
 #   • Everything else stays click-to-expand.
 auto_expand_body(::ToolMsg, snap_content) = false
+auto_expand_body(::ShareToolMsg, snap_content) = !isempty(snap_content)
 auto_expand_body(m::EditToolMsg, snap_content) =
     any(c -> c isa DiffContent, snap_content) ||
     !isempty(m.new_string) || !isempty(m.old_string)
@@ -7085,49 +7096,57 @@ end
 # claude-agent-acp renders the built-in AskUserQuestion tool as an ACP
 # `elicitation/create` request: `requestedSchema` is a flat JSON-Schema
 # object whose `question_<n>` fields carry a titled `oneOf` (single-select)
-# or array-of-`anyOf` (multi-select) enum over the option labels, plus an
-# optional free-text `customAnswer` field. We render that as an interactive
-# question card; the user's picks come back as `{action: "accept", content:
-# {question_0: label, …, customAnswer?: text}}`. Decline = "the user
-# skipped" (the agent continues and decides itself) — the same fallback the
-# server applies when nobody answers within the timeout.
+# or array-of-`anyOf` (multi-select) enum over the option labels, each with an
+# optional free-text field `question_<n>_custom` (its "Other" box). We render
+# that as an interactive question card; the user's picks come back as
+# `{action: "accept", content: {question_0: label, …, question_0_custom?:
+# text}}`. Decline = "the user skipped" (the agent continues and decides
+# itself), the same fallback the server applies when nobody answers within the
+# timeout.
 
 elicitation_options(raw) = Any[Dict{String,Any}(
         "value" => String(get(o, "const", get(o, "title", ""))),
-        "label" => String(get(o, "title", get(o, "const", ""))))
+        "label" => String(get(o, "title", get(o, "const", ""))),
+        "description" => String(get(o, "description", "")))
     for o in raw if o isa AbstractDict]
 
+function elicitation_field(key::AbstractString, v::AbstractDict)
+    f = Dict{String,Any}(
+        "key"         => String(key),
+        "title"       => String(get(v, "title", "")),
+        "description" => String(get(v, "description", "")),
+        "kind"        => "text")
+    one_of = get(v, "oneOf", nothing)
+    items  = get(v, "items", nothing)
+    any_of = items isa AbstractDict ? get(items, "anyOf", nothing) : nothing
+    if one_of isa AbstractVector
+        f["kind"] = "select"
+        f["options"] = elicitation_options(one_of)
+    elseif any_of isa AbstractVector
+        f["kind"] = "multiselect"
+        f["options"] = elicitation_options(any_of)
+    end
+    return f
+end
+
 # Flatten the requestedSchema into renderable field descriptors, ordered
-# `question_0 … question_N` first, free-text fields last.
+# `question_0 … question_N` first, then the other fields. A question's own
+# free-text field is part of the question (`other`, its key), so the card shows
+# it there: as fields of their own they all stood below the last question.
 function parse_elicitation_fields(schema)
     props = get(schema, "properties", nothing)
     props isa AbstractDict || return Any[]
-    fields = Any[]
-    for (k, v) in props
-        v isa AbstractDict || continue
-        f = Dict{String,Any}(
-            "key"         => String(k),
-            "title"       => String(get(v, "title", "")),
-            "description" => String(get(v, "description", "")))
-        one_of = get(v, "oneOf", nothing)
-        items  = get(v, "items", nothing)
-        any_of = items isa AbstractDict ? get(items, "anyOf", nothing) : nothing
-        if one_of isa AbstractVector
-            f["kind"] = "select"
-            f["options"] = elicitation_options(one_of)
-        elseif any_of isa AbstractVector
-            f["kind"] = "multiselect"
-            f["options"] = elicitation_options(any_of)
-        else
-            f["kind"] = "text"
-        end
-        push!(fields, f)
+    fields = Dict(String(k) => elicitation_field(String(k), v) for (k, v) in props if v isa AbstractDict)
+    for (key, f) in collect(fields)
+        question = get(fields, String(chopsuffix(key, "_custom")), f)
+        (f["kind"] == "text" && question["kind"] != "text") || continue
+        question["other"] = key
+        delete!(fields, key)
     end
     rank(f) = let m = match(r"^question_(\d+)$", f["key"])
-        m === nothing ? (1, 0, String(f["key"])) : (0, parse(Int, m.captures[1]), "")
+        m === nothing ? (1, 0, f["key"]) : (0, parse(Int, m.captures[1]), "")
     end
-    sort!(fields; by = rank)
-    return fields
+    return sort!(collect(Any, values(fields)); by = rank)
 end
 
 function handle_elicitation_request(chat::ChatModel, params)
@@ -9959,8 +9978,8 @@ function open_project_file!(pane::PlotPane, state::ServerState, project_id::Abst
     # its `height:100%` chain (Monaco collapses to ~1px). `add_panel!` dedupes by
     # id, so racing re-clicks still land one panel.
     Base.errormonitor(@async begin
-        # Pre-fetch guard: a folder / missing / oversize file says so in the
-        # window's progress card and opens NO panel, instead of streaming bytes
+        # Pre-fetch guard: a missing or oversize file says so in the window's
+        # progress card and opens NO panel, instead of streaming bytes
         # into an empty view (the worker stat is the gate — see
         # open_guard_reject_reason).
         target = path
@@ -9971,6 +9990,10 @@ function open_project_file!(pane::PlotPane, state::ServerState, project_id::Abst
             target = found
             activate_file_tab!(ws, state, project_id, target) && return
             info = open_guard_stat(state, project_id, target)
+        end
+        if info isa NamedTuple && info.isdir
+            p = state.projects[][project_id]
+            return open_folder!(pane, state, p.worker_id, info.path)
         end
         reason = open_guard_reject_reason(info, target)
         if reason !== nothing

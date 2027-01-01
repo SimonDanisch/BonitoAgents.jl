@@ -882,50 +882,24 @@ text_input(obs::Observable{String}, placeholder::AbstractString) =
               oninput = js"event => $(obs).notify(event.target.value)")
 
 """
-    worker_install_block(auth, session, state)
+    worker_tokens(auth, session, state) -> DOM
 
-"Add worker" where other machines connect (behind the proxy, or on a trusted
-network): an admin issues a credential and gets the install command that carries
-it (shown once); the credentials issued so far can be revoked, and the command
-without one reinstalls a machine that has its credential. A member is told to
-ask an admin. (One machine's server has no credentials: dashboard.jl.)
+The tokens (credentials) workers connect with, on servers where they need one:
+which worker uses which, and an admin's way to revoke them.
 """
-function worker_install_block(::Union{LoginAuth,NetworkAuth}, session::Bonito.Session, state::ServerState)
-    summary = DOM.summary(DOM.span("Add a worker"; class = "bt-discover-title");
-                          class = "bt-discover-header")
-    if !is_admin(state)
-        return DOM.details(summary,
-            DOM.div("An admin adds workers: each machine gets its own credential.";
-                    class = "bt-install-block bt-admin-muted");
-            class = "bt-card bt-install-details")
-    end
-    base = install_base_url(state)
-    issued = Observable{Any}(DOM.div())
+worker_tokens(::LocalAuth, session::Bonito.Session, state::ServerState) = DOM.div()
+
+function worker_tokens(::Union{LoginAuth,NetworkAuth}, session::Bonito.Session, state::ServerState)
+    is_admin(state) || return DOM.div()
     status = Observable("")
-    add = Observable(false)
     revoke = Observable("")
-    on(session, add) do _
-        admin_action!(status, () -> begin
-            cred = add_worker_credential!(state, state.user.name)
-            unix = "curl -fsSL $(base)/install.sh | sh -s $(cred)"
-            win  = "& ([scriptblock]::Create((irm $(base)/install.ps1))) $(cred)"
-            issued[] = DOM.div(
-                DOM.div("Run this on the new machine. It carries the worker's credential, " *
-                        "shown only now; revoking it below disconnects that worker.";
-                        class = "bt-admin-muted"),
-                install_command_row("Linux / macOS", unix),
-                install_command_row("Windows (PowerShell)", win);
-                class = "bt-install-issued")
-            "credential $(first(split(cred, ':'))) issued"
-        end)
-    end
     on(session, revoke) do name
         isempty(name) && return
         admin_action!(status, () ->
             revoke_worker_credential!(state, name) ? "revoked $(name)" : "$(name) was already gone")
     end
-    creds = map(session, state.worker_credentials, state.workers) do creds, workers
-        isempty(creds) && return DOM.div("No worker credentials issued yet."; class = "bt-admin-muted")
+    table = map(session, state.worker_credentials, state.workers) do creds, workers
+        isempty(creds) && return DOM.div("No worker tokens issued yet."; class = "bt-admin-muted")
         rows = map(sort!(collect(values(creds)); by = c -> c.created)) do c
             used = [w.name for w in values(workers) if w.credential == c.name]
             DOM.tr(DOM.td(DOM.code(c.name)), DOM.td(isempty(used) ? "not connected yet" : join(used, ", ")),
@@ -933,26 +907,14 @@ function worker_install_block(::Union{LoginAuth,NetworkAuth}, session::Bonito.Se
                    DOM.td(DOM.button("Revoke"; class = "bw-btn bw-btn-sm bw-btn-secondary",
                                      onclick = js"event => $(revoke).notify($(c.name))")))
         end
-        DOM.table(DOM.tr(DOM.th("Credential"), DOM.th("Worker"), DOM.th("Issued by"),
+        DOM.table(DOM.tr(DOM.th("Token"), DOM.th("Worker"), DOM.th("Issued by"),
                          DOM.th("Issued"), DOM.th("")), rows; class = "bt-admin-table")
     end
-    body = DOM.div(
-        AdminStyles,
-        DOM.button("Add worker"; class = "bw-btn bw-btn-sm",
-                   onclick = js"event => $(add).notify(true)"),
-        issued,
-        admin_line(status, "bt-admin-status"),
-        creds,
-        DOM.div("To update or reinstall a machine that is a worker already, run the command " *
-                "without a credential: it keeps the one it has.";
-                class = "bt-admin-muted bt-install-again"),
-        install_command_row("Linux / macOS", "curl -fsSL $(base)/install.sh | sh"),
-        install_command_row("Windows (PowerShell)", "irm $(base)/install.ps1 | iex");
-        class = "bt-install-block")
-    # `open` is a boolean attribute: present means open, whatever its value.
-    return isempty(state.workers[]) ?
-        DOM.details(summary, body; class = "bt-card bt-install-details", open = true) :
-        DOM.details(summary, body; class = "bt-card bt-install-details")
+    return DOM.div(AdminStyles,
+        DOM.details(DOM.summary(DOM.span("Worker tokens"; class = "bt-discover-title"); class = "bt-discover-header"),
+                    DOM.div("Revoking a token disconnects its worker."; class = "bt-admin-muted"),
+                    table; class = "bt-card bt-worker-tokens"),
+        admin_line(status, "bt-admin-status"))
 end
 
 """
