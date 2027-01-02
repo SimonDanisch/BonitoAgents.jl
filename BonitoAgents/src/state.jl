@@ -1183,6 +1183,7 @@ function worker_color(workers::AbstractDict, worker_id::AbstractString)
     w = get(workers, worker_id, nothing)
     return w === nothing ? "#9ca3af" : worker_color(w)
 end
+worker_color(::AbstractDict, ::Nothing) = "var(--bw-border)"      # on no worker
 worker_color(state::ServerState, worker_id::AbstractString) = worker_color(state.workers[], worker_id)
 
 # The lowest palette slot no other worker of this server holds.

@@ -84,10 +84,7 @@ function start_app!(state::ServerState, app::PinnedApp; fresh::Bool = false)
     return nothing
 end
 
-function worker_online(state::ServerState, app::PinnedApp)
-    w = get(state.workers[], app.source.worker_id, nothing)
-    return w !== nothing && isopen(w)
-end
+worker_online(state::ServerState, app::PinnedApp) = worker_online(state, app.source.worker_id)
 
 function run_app!(state::ServerState, app::PinnedApp; fresh::Bool = false)
     worker_online(state, app) || return set_run!(app, AppAway())

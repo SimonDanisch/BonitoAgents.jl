@@ -101,7 +101,18 @@
         folder = WorkerFolder("w1", "/p/renders")
         w = BT.add_widget!(state, folder, InSidebar())
         @test only(BT.widgets_at(BT.widget_board(fresh(dir)), InSidebar())).source == folder
-        BT.remove_widget!(state, w.id)
+
+        # Its row in the sidebar says what a chat's does: its machine, and whether that is there.
+        row() = BT.SidebarEntry(state, only(BT.sidebar_items(state, state.projects[])))
+        @test (row().id, row().label, row().worker, row().group) == (BT.widget_view(w.id), "renders", "w1", :pinned)
+        @test row().status === :offline
+        state.workers[]["w1"] = BT.WorkerInfo("w1", "Desk", nothing, "h", "/home/u", "julia", String[], "/p", :online, BT.now(BT.UTC))
+        @test row().status === :online
+        todo = BT.add_widget!(state, AppPart("todo", "list"), InSidebar())
+        own = BT.SidebarEntry(state, todo)                       # the server's own: on no worker
+        @test own.worker === nothing && own.status === :online
+        foreach(item -> BT.close_item!(state, item), BT.sidebar_items(state, state.projects[]))    # the ✕
+        @test isempty(BT.sidebar_items(state, state.projects[]))
 
         # One nobody pinned (a card in a chat) goes once no page shows it.
         app = BT.pinned_app(state, folder)

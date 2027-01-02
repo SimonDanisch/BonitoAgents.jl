@@ -83,25 +83,27 @@ end
 # pass the worker's tag and full name (`worker_label`), never a stand-in, and
 # hovering the icon reads "<worker> · <folder>". `size_px` lets the sidebar
 # reuse this at 32 px and the project_card at e.g. 24 px.
+# `nothing` for both says there is no worker: the server shows it itself (a to-do
+# list pinned to the sidebar), and the icon has no badge.
 # Value-only form: everything the icon needs, and nothing that can change under
 # it. `SidebarChat` holds these three strings rather than a `ProjectInfo`,
 # because a row outlives any single render and a `ProjectInfo` is mutable shared
 # state — reading it later would give whatever the last writer left behind.
 function project_icon_for(id::AbstractString, name::AbstractString,
-                          hue_key::AbstractString, worker_tag::AbstractString,
-                          worker_name::AbstractString;
+                          hue_key::AbstractString, worker_tag::Union{AbstractString,Nothing},
+                          worker_name::Union{AbstractString,Nothing};
                           size_px::Int = 32, image = nothing, color::AbstractString)
-    isempty(worker_tag) && throw(ArgumentError("a chat icon needs its worker's tag"))
-    isempty(worker_name) && throw(ArgumentError("a chat icon needs its worker's name"))
-    label = String(worker_tag)
-    tip   = "$(worker_name) · $(name)"
+    worker_tag == "" && throw(ArgumentError("a chat icon needs its worker's tag"))
+    worker_name == "" && throw(ArgumentError("a chat icon needs its worker's name"))
+    badge = worker_tag === nothing ? () : (DOM.span(String(worker_tag); class = "bt-proj-tag"),)
+    tip   = worker_name === nothing ? String(name) : "$(worker_name) · $(name)"
     src   = image === nothing ?
         "data:image/svg+xml;base64," * base64encode(identicon_svg(id, hue_key)) : image
     # `bt-proj-icon-img` only marks an icon that wears the chat's OWN picture
     # (tests and the overview key on it); the markup is the same either way.
     return DOM.div(
         DOM.img(; src, alt = "", class = "bt-proj-thumb", loading = "lazy"),
-        DOM.span(label; class = "bt-proj-tag");
+        badge;
         class = image === nothing ? "bt-proj-icon" : "bt-proj-icon bt-proj-icon-img",
         style = Styles("width" => "$(size_px)px", "height" => "$(size_px)px", "--bt-worker" => color),
         title = tip)
@@ -115,6 +117,7 @@ function worker_label(workers::AbstractDict, worker_id::AbstractString)
     w === nothing && return (derive_initials(worker_id), String(worker_id))
     return (worker_initials(w), w.name)
 end
+worker_label(::AbstractDict, ::Nothing) = (nothing, nothing)
 worker_label(workers::AbstractDict, p::ProjectInfo) = worker_label(workers, p.worker_id)
 worker_label(state::ServerState, p::ProjectInfo) = worker_label(state.workers[], p)
 
@@ -135,7 +138,62 @@ function sidebar_nav(file::AbstractString, label::AbstractString, view::Abstract
                    title = tooltip, role = "button", var"aria-label" = label, dataProjectId = view)
 end
 
-# ── One sidebar chat row, built ONCE and kept ────────────────────────────────
+# ── What the sidebar lists ───────────────────────────────────────────────────
+# The open chats and the widgets pinned there, in one list: the same row, ✕, glow,
+# groups and order for both. What differs is in here and nowhere else: a new kind
+# of row needs these methods (`Widget`'s are in widgets.jl).
+#
+#   item_view(item)             the view its row opens, which is also the row's id
+#   SidebarEntry(state, item)   what its row shows
+#   close_item!(state, item)    its ✕
+
+struct SidebarEntry
+    id      :: String
+    name    :: String      # stable, unlike the label: the icon's tooltip, and the order
+    hue_key :: String
+    label   :: String
+    about   :: String      # for the tooltip
+    worker  :: Union{String,Nothing}   # `nothing`: the server shows it itself
+    status  :: Symbol
+    group   :: Symbol
+    image   :: Any
+    files   :: Bool        # has a tree of its files
+end
+
+sidebar_items(state::ServerState, projects::AbstractDict{<:AbstractString,ProjectInfo}) =
+    Union{ProjectInfo,Widget}[widgets_at(widget_board(state), InSidebar()); open_chat_projects(state, projects)]
+
+item_view(p::ProjectInfo) = p.id
+
+function SidebarEntry(state::ServerState, p::ProjectInfo)
+    status = chat_status(state, p)
+    return SidebarEntry(item_view(p), p.name, folder_hue_key(p), p.title[], "folder: $(p.name)", p.worker_id,
+                        status, sidebar_group(p, status), chat_icon_image(state, p), true)
+end
+
+function close_item!(state::ServerState, p::ProjectInfo)
+    # Mark the chat closed FIRST so it drops out of the "Open chats" list the
+    # moment `notify_chats!` / `state.projects` fans out — `dismissed` is what
+    # makes the ✕ actually remove the entry (a titled / session-bound chat is
+    # otherwise persistently "open"). Persisted so the close survives a
+    # restart; reopening from the dashboard clears it (bring_up_project_session!).
+    p.dismissed = true
+    @lock state.lock begin; save_projects!(state); end
+    notify_projects!(state)
+    # Off the event task (T21): `stop_session!` closes the transport (network
+    # I/O) and the ChatModel, which can block for seconds — running it inline
+    # froze the tab's UI.
+    @async begin
+        try
+            stop_session!(state, p)
+        catch e
+            @warn "sidebar: closing chat failed" project = p.name exception = (e, catch_backtrace())
+        end
+    end
+    return nothing
+end
+
+# ── One sidebar row, built ONCE and kept ─────────────────────────────────────
 # The list used to be a single reactive `map` returning every row, so any
 # structural notify — a chat opened or closed, a title backfilled, ANY worker
 # reconnecting — tore the whole subtree down and re-mounted it. Bonito does not
@@ -155,7 +213,7 @@ end
 # on navigation, the status glow follows the row's own `status` Observable, and `.bt-tree-open`
 # is toggled by the row's own hint — a re-render is what used to lose them.
 struct SidebarChat
-    pid     :: String
+    pid     :: String      # `SidebarEntry.id`: a chat's, or a widget's view
     name    :: String      # folder name and hue key: stable for a project's life
     hue_key :: String
     label   :: Observable{String}
@@ -165,8 +223,8 @@ struct SidebarChat
     # notify assigned a freshly-built (never `==`) Node and re-rendered every
     # icon in the list — the churn this refactor exists to remove, moved down
     # one level.
-    tag     :: Observable{String}
-    wname   :: Observable{String}   # the worker's full name, for the icon's tooltip
+    tag     :: Observable{Union{String,Nothing}}
+    wname   :: Observable{Union{String,Nothing}}   # the worker's full name, for the icon's tooltip
     # The machine's fixed colour, drawn as a ring around the icon. Follows the
     # worker id, which only changes when the project is moved.
     color   :: Observable{String}
@@ -176,7 +234,7 @@ struct SidebarChat
     # separate signals, which then found each row by a DOM lookup —
     # a global re-broadcast plus a DOM lookup to undo it.
     status  :: Observable{Symbol}
-    # The label of the group this row opens ("Active", "Other chats"), or ""
+    # The label of the group this row opens ("Pinned", "Other chats"), or ""
     # for every row but the first of a group (`sidebar_groups`).
     group   :: Observable{String}
     # Persistent image identity, shared with the dashboard.
@@ -185,6 +243,14 @@ struct SidebarChat
     tree    :: Union{Nothing,WorkerFileTree}
     active0 :: Bool        # first paint only; the nav handler owns it afterwards
 end
+
+# A row for `e`, empty until its first `refresh!`.
+SidebarChat(state::ServerState, e::SidebarEntry, pane::Union{Nothing,PlotPane}, active::Bool) =
+    SidebarChat(e.id, e.name, e.hue_key, Observable(""), Observable(""),
+                Observable{Union{String,Nothing}}(nothing), Observable{Union{String,Nothing}}(nothing),
+                Observable(""), Observable(e.status), Observable(""), Observable{Any}(nothing),
+                job_book(state, e.id), e.files && pane !== nothing ? WorkerFileTree(state, e.id, pane) : nothing,
+                active)
 
 function render_part(session::Bonito.Session, c::SidebarChat)   # timed: diagnostics.jl
     # Liveness is the icon's glow. Its state rides the wrapper's CLASS, not
@@ -212,7 +278,7 @@ function render_part(session::Bonito.Session, c::SidebarChat)   # timed: diagnos
     item = DOM.div(
         icon_node,
         DOM.span(c.label; class = "bt-side-name"),
-        DOM.span("✕"; class = "bt-side-close", title = "Close chat");
+        DOM.span("✕"; class = "bt-side-close", title = "Close");
         class = "bt-side-item" * (c.active0 ? " bt-side-active" : ""),
         title = c.tooltip,
         dataProjectId = c.pid)
@@ -263,7 +329,7 @@ function set_row!(obs::Observable, value::Bonito.Asset)
 end
 
 """
-    refresh!(state, c, p, label, tooltip, tag, wname, color, status, group)
+    refresh!(c, e, workers, group)
 
 Bring an existing row up to date WITHOUT rebuilding it — THE writer for
 everything a row derives from server state, called from exactly one place (the
@@ -274,18 +340,17 @@ by three functions from two call sites, which is the shape where a sixth field
 gets wired into one of them and silently never updates in the other. Adding a
 field now means adding a line here and nowhere else.
 """
-function refresh!(state::ServerState, c::SidebarChat, p::ProjectInfo,
-                  label::AbstractString, tooltip::AbstractString,
-                  tag::AbstractString, wname::AbstractString, color::AbstractString,
-                  status::Symbol, group::AbstractString)
-    set_row!(c.label,   String(label))
-    set_row!(c.tooltip, String(tooltip))
-    set_row!(c.tag,     String(tag))
-    set_row!(c.wname,   String(wname))
-    set_row!(c.color,   String(color))
-    set_row!(c.status,  status)
+function refresh!(c::SidebarChat, e::SidebarEntry, workers::AbstractDict, group::AbstractString)
+    tag, wname = worker_label(workers, e.worker)
+    machine = wname === nothing ? "" : "$(wname) [$(tag)]"
+    set_row!(c.label,   e.label)
+    set_row!(c.tooltip, join(filter(!isempty, [machine, e.label, e.about, string(e.status)]), " · "))
+    set_row!(c.tag,     tag)
+    set_row!(c.wname,   wname)
+    set_row!(c.color,   worker_color(workers, e.worker))
+    set_row!(c.status,  e.status)
     set_row!(c.group,   String(group))
-    set_row!(c.image,   chat_icon_image(state, p))
+    set_row!(c.image,   e.image)
     return c
 end
 
@@ -351,25 +416,28 @@ One of `:active`, `:online`, `:offline` — the sidebar icon's glow.
                   in flight: claude is thinking or streaming).
 """
 function chat_status(state::ServerState, p::ProjectInfo)
-    w = get(state.workers[], p.worker_id, nothing)
-    (w === nothing || !isopen(w)) && return :offline
+    worker_online(state, p.worker_id) || return :offline
     m = @lock state.lock begin; get(state.chat_models, p.id, nothing); end
     m === nothing && return :online
     return m.busy_active[] ? :active : :online
 end
 
+worker_online(state::ServerState, worker_id::AbstractString) =
+    (w = get(state.workers[], worker_id, nothing); w !== nothing && isopen(w))
+worker_online(::ServerState, ::Nothing) = true      # on no worker: the server's own
+
 """
     sidebar_groups(order) -> Dict{String,String}
 
-The group labels of a sidebar order, `pid => group` per row in the order shown:
-`:app` (the apps' chats, pinned first), `:active` (a turn in flight), then
+The group labels of a sidebar order, `id => group` per row in the order shown:
+`:pinned` (widgets), `:app` (the apps' chats), `:active` (a turn in flight), then
 `:other`. The first row of each group gets its label, unless every row is an
 other chat: one group needs no name.
 """
 function sidebar_groups(order::AbstractVector{Pair{String,Symbol}})
     labels = Dict{String,String}()
     all(e -> last(e) === :other, order) && return labels
-    for (group, label) in ((:app, "Apps"), (:active, "Active"), (:other, "Other chats"))
+    for (group, label) in ((:pinned, "Pinned"), (:app, "Apps"), (:active, "Active"), (:other, "Other chats"))
         i = findfirst(e -> last(e) === group, order)
         i === nothing || (labels[first(order[i])] = label)
     end
@@ -380,13 +448,13 @@ end
 sidebar_group(p::ProjectInfo, status::Symbol) =
     !isempty(p.app) && isempty(p.app_key) ? :app : status === :active ? :active : :other
 
-const SIDEBAR_GROUP_RANK = Dict(:app => 0, :active => 1, :other => 2)
+const SIDEBAR_GROUP_RANK = Dict(:pinned => 0, :app => 1, :active => 2, :other => 3)
 
 # A chat's place in the sidebar: by group, then the chats whose turn ended most
 # recently (a chat that just went quiet stays next to the active ones it left),
 # then the rest by name. `ended` is persisted, so reloading or restarting keeps
-# the hot list. It is 0.0 for a chat without a recorded turn.
-sidebar_rank(group::Symbol, ended::Float64, p::ProjectInfo) =
+# the hot list. It is 0.0 for a chat without a recorded turn, and for a widget.
+sidebar_rank(group::Symbol, ended::Float64, p::Union{ProjectInfo,SidebarEntry}) =
     (SIDEBAR_GROUP_RANK[group], -ended, lowercase(p.name))
 
 # ── Search ───────────────────────────────────────────────────────────────────
@@ -537,34 +605,17 @@ so it does not rebuild rows or re-register `current_view` in row subsessions.
 function project_sidebar(session::Bonito.Session, state::ServerState,
                           current_view::Observable{String},
                           pane::Union{Nothing,PlotPane} = nothing)
-    # Closing an active chat from the sidebar: tear its session down and, if it
-    # was the one on screen, fall back to the dashboard. Interpolated once on
-    # the aside's onload (below), never into the recyclable body.
+    # A row's ✕: what it stands for goes (`close_item!`) and, if it was on
+    # screen, the dashboard is back. The view first: that is what the user sees
+    # immediately. Interpolated once on the aside's onload (below), never into
+    # the recyclable body.
     close_trigger = Observable("")
-    on(session, close_trigger) do pid
-        isempty(pid) && return
-        p = get(state.projects[], pid, nothing)
-        p === nothing && return
-        # Mark the chat closed FIRST so it drops out of the "Open chats" list the
-        # moment `notify_chats!` / `state.projects` fans out — `dismissed` is what
-        # makes the ✕ actually remove the entry (a titled / session-bound chat is
-        # otherwise persistently "open"). Persisted so the close survives a
-        # restart; reopening from the dashboard clears it (bring_up_project_session!).
-        p.dismissed = true
-        @lock state.lock begin; save_projects!(state); end
-        notify_projects!(state)
-        # Flip the view away FIRST, then tear the session down off the event
-        # task (T21). `stop_session!` closes the transport (network I/O) and the
-        # ChatModel, which can block for seconds — running it inline froze the
-        # tab's UI. The view change is what the user sees immediately.
-        current_view[] == pid && (current_view[] = "")
-        @async begin
-            try
-                stop_session!(state, p)
-            catch e
-                @warn "sidebar: closing chat failed" project = p.name exception = (e, catch_backtrace())
-            end
-        end
+    on(session, close_trigger) do id
+        items = sidebar_items(state, state.projects[])
+        i = findfirst(item -> item_view(item) == id, items)
+        i === nothing && return
+        current_view[] == id && (current_view[] = "")
+        close_item!(state, items[i])
     end
 
     # ONE unified "Open chats" list. A project is "open" iff the user has
@@ -577,7 +628,8 @@ function project_sidebar(session::Bonito.Session, state::ServerState,
     # ONE derivation for the list, off EVERY signal that can change what a row
     # shows: `chat_signal` (a chat opened/closed), `projects` (added/removed or
     # retitled), `workers` (online/offline), `turn_signal` (a turn started or
-    # ended — which flips the glow and can leave a new picture in the chat).
+    # ended — which flips the glow and can leave a new picture in the chat),
+    # `boards` (a widget pinned, renamed or removed).
     #
     # `turn_signal` used to be excluded here, because re-running this map once
     # meant re-rendering the whole list and an open file tree was swapped out
@@ -590,7 +642,7 @@ function project_sidebar(session::Bonito.Session, state::ServerState,
     # So there is no second per-row update pass hanging off these same signals,
     # and no way for the two to disagree about a row.
     #
-    # The apps' chats come first, under "Apps". Then the chats with a turn in
+    # The pinned widgets come first, then the apps' chats, under "Apps". Then the chats with a turn in
     # flight, under "Active": those are the ones you switch between, and they
     # used to be scattered through a list sorted by name. The rest follow, the
     # ones whose turn ended most recently first (`sidebar_rank`): a chat that
@@ -600,42 +652,27 @@ function project_sidebar(session::Bonito.Session, state::ServerState,
     # or ends moves once the pointer leaves, never out from under a click.
     rows = Dict{String,SidebarChat}()
     hovering = Observable(false)
-    shown = Ref(Pair{String,Symbol}[])   # the order on screen: pid => its group
-    entries_obs = map(session, state.chat_signal, state.turn_signal,
-                      state.projects, state.workers, hovering) do _, _, projects, workers, hover
-        active_pid = current_view[]
-        open_projs = open_chat_projects(state, projects)
-        status = Dict(p.id => chat_status(state, p) for p in open_projs)
-        if hover && Set(first.(shown[])) == Set(keys(status))
+    shown = Ref(Pair{String,Symbol}[])   # the order on screen: id => its group
+    entries_obs = map(session, state.chat_signal, state.turn_signal, state.projects, state.workers,
+                      state.widgets.boards, hovering) do _, _, projects, workers, _, hover
+        entries = [SidebarEntry(state, item) for item in sidebar_items(state, projects)]
+        ids = Set(e.id for e in entries)
+        if hover && Set(first.(shown[])) == ids
             place = Dict(first(e) => i for (i, e) in enumerate(shown[]))
-            sort!(open_projs; by = p -> place[p.id])
+            sort!(entries; by = e -> place[e.id])
         else
-            group = Dict(p.id => sidebar_group(p, status[p.id]) for p in open_projs)
             ended = lock(() -> copy(state.turns_ended), state.lock)
-            sort!(open_projs; by = p -> sidebar_rank(group[p.id], get(ended, p.id, 0.0), p))
-            shown[] = [p.id => group[p.id] for p in open_projs]
+            sort!(entries; by = e -> sidebar_rank(e.group, get(ended, e.id, 0.0), e))
+            shown[] = [e.id => e.group for e in entries]
         end
         groups = sidebar_groups(shown[])
-        keep = Set(p.id for p in open_projs)
-        filter!(kv -> kv.first in keep, rows)
+        filter!(kv -> kv.first in ids, rows)
 
         # New defaults are numbered at creation. Show the saved title verbatim,
         # including duplicates the user chose by editing it.
-        map(open_projs) do p
-            t, wn = worker_label(workers, p)
-            label = p.title[]
-            st = status[p.id]
-            col = worker_color(workers, p.worker_id)
-            tooltip = "$(wn) [$t] · $label · folder: $(p.name) · $(st)"
-            row = get!(rows, p.id) do
-                SidebarChat(p.id, p.name, folder_hue_key(p),
-                            Observable(label), Observable(tooltip), Observable(t), Observable(wn),
-                            Observable(col), Observable(st), Observable(""), Observable{Any}(nothing),
-                            job_book(state,p.id),
-                            pane === nothing ? nothing : WorkerFileTree(state, p.id, pane),
-                            active_pid == p.id)
-            end
-            refresh!(state, row, p, label, tooltip, t, wn, col, st, get(groups, p.id, ""))
+        map(entries) do e
+            row = get!(() -> SidebarChat(state, e, pane, current_view[] == e.id), rows, e.id)
+            refresh!(row, e, workers, get(groups, e.id, ""))
         end
     end
 
@@ -687,7 +724,7 @@ function project_sidebar(session::Bonito.Session, state::ServerState,
         end
     end
 
-    chats = DOM.div(widget_rows(session, state, current_view), KeyedList(entries_obs; key = c -> c.pid), empty_note;
+    chats = DOM.div(KeyedList(entries_obs; key = c -> c.pid), empty_note;
         class = map(s -> s ? "bt-side-chats bt-side-searching" : "bt-side-chats", session, searching))
     body = DOM.div(chats, DOM.div(results; class = "bt-side-results"); class = "bt-side-list")
 
@@ -1352,6 +1389,9 @@ const UnifiedShellStyles = Bonito.Styles(
         "display" => "none", "flex-direction" => "column", "min-width" => "0",
         "pointer-events" => "auto"),
     CSS(".bt-chatpane[aria-hidden=false]", "display" => "flex"),
+    # The error of a chat that failed to render.
+    CSS(".bt-chatpane > .backtrace", "margin" => "0", "padding" => "var(--bw-space-4)",
+        "overflow" => "auto", "background" => "var(--bw-bg)"),
     # The chat, in a pane it shares with widgets.
     CSS(".bt-chat-beside", "flex" => "1 1 auto", "min-height" => "0", "min-width" => "0",
         "display" => "flex", "flex-direction" => "column", "background" => "var(--bw-bg)"),
@@ -1589,10 +1629,20 @@ struct ChatPaneRef
     widgets  :: Union{Nothing,WidgetWindow}
 end
 
-# Render one kept-alive chat pane. The pane is absolutely positioned to fill the
-# view area and toggled visible/hidden by the nav handler (see `unified_main`),
-# never re-rendered.
-function Bonito.jsrender(session::Bonito.Session, r::ChatPaneRef)
+# What a chat's pane holds. A chat that fails to render shows its error here, IN
+# its pane. Caught further up, the error would replace the pane, and nothing
+# hides it then: it covered the dashboard and every other chat of the window.
+# A component, so the pane renders it once: a node rendered a second time loses
+# its `Styles`.
+struct ChatPaneContent
+    pane :: ChatPaneRef
+end
+
+Bonito.jsrender(session::Bonito.Session, c::ChatPaneContent) =
+    Bonito.handle_render_error(() -> Bonito.jsrender(session, chatpane_content(session, c.pane)), session)
+
+# The chat, next to its widgets when it has some.
+function chatpane_content(session::Bonito.Session, r::ChatPaneRef)
     model = get(r.state.chat_models, r.pid, nothing)
     # The flex sizing is load-bearing: the chat shell (.bt-app) is height:100%,
     # so the wrapper must be a flex column that fills, or the chat collapses.
@@ -1607,11 +1657,16 @@ function Bonito.jsrender(session::Bonito.Session, r::ChatPaneRef)
         DOM.div(view; style = Styles("flex" => "1 1 auto", "min-height" => "0",
                                      "display" => "flex", "flex-direction" => "column"))
     end
-    if r.widgets !== nothing
-        inner = widget_workspace(session, r.widgets, BesideChat(r.pid),
-                                 [Panel("chat", DOM.div(inner; class = "bt-chat-beside"); label = "Chat")])
-    end
-    pane = DOM.div(inner; class = "bt-chatpane", dataPanePid = r.pid,
+    r.widgets === nothing && return inner
+    return widget_workspace(session, r.widgets, BesideChat(r.pid),
+                            [Panel("chat", DOM.div(inner; class = "bt-chat-beside"); label = "Chat")])
+end
+
+# Render one kept-alive chat pane. The pane is absolutely positioned to fill the
+# view area and toggled visible/hidden by the nav handler (see `unified_main`),
+# never re-rendered.
+function Bonito.jsrender(session::Bonito.Session, r::ChatPaneRef)
+    pane = DOM.div(ChatPaneContent(r); class = "bt-chatpane", dataPanePid = r.pid,
                    var"aria-hidden" = "true", inert = true)
     # Self-initialize visibility on mount: a pane the KeyedList adds while its
     # chat is ALREADY the active view must reveal itself (the nav handler ran
@@ -1626,8 +1681,14 @@ function Bonito.jsrender(session::Bonito.Session, r::ChatPaneRef)
         const visible = el.dataset.panePid === active;
         el.setAttribute('aria-hidden', String(!visible));
         el.inert = !visible;
-        const chat = el.querySelector('.bt-messages')?.__bt_chat;
+        const messages = el.querySelector('.bt-messages');
+        const chat = messages?.__bt_chat;
         if (chat) visible ? chat.onShown() : chat.onHidden();
+        // No transcript (its render failed): no rows for the load card to wait for.
+        if (!messages) {
+            el.dataset.btSettled = '1';
+            window.dispatchEvent(new CustomEvent('bt-chat-settled', {detail: el.dataset.panePid}));
+        }
     }""")
     Bonito.jsrender(session, pane)
 end

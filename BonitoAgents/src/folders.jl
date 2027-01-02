@@ -125,6 +125,9 @@ struct ShownFolder
     path::String
 end
 
+# No picture to hold the place of: the card's height is its own (`FolderStyles`).
+media_size(::ShownFolder) = nothing
+
 function Bonito.jsrender(session::Bonito.Session, c::ShownFolder)
     p = get(c.state.projects[], c.chat, nothing)
     w = p === nothing ? nothing : get(c.state.workers[], p.worker_id, nothing)

@@ -12,6 +12,7 @@
     @test BT.sidebar_groups(["t" => :app, "x" => :active, "a" => :other]) ==
           Dict("t" => "Apps", "x" => "Active", "a" => "Other chats")
     @test BT.sidebar_groups(["t" => :app, "a" => :other]) == Dict("t" => "Apps", "a" => "Other chats")
+    @test BT.sidebar_groups(["w" => :pinned, "v" => :pinned, "a" => :other]) == Dict("w" => "Pinned", "a" => "Other chats")
 
     # An app's chat is pinned under Apps even while its turn runs.
     p = BT.ProjectInfo("p1", "todo", "w", "/s", "/w", BT.now(BT.UTC))

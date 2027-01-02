@@ -41,7 +41,8 @@ pieces fit together.
   one strip above it; everything else about workers moved to Settings → Workers.
 - **Pin** an app for good: on the dashboard, in the sidebar or next to a chat,
   from the card of a `bt_share` link or from the file view. A pinned app goes on
-  after you close the browser, and starts again when its worker comes back.
+  after you close the browser, and starts again when its worker comes back. In the
+  sidebar it is a row like a chat's, with the same ✕.
 - An app can offer widgets (`app_widgets`, `app_widget`).
 - Folders have a file explorer, with thumbnails, previews, search and file
   operations ([BonitoFiles](https://github.com/SimonDanisch/BonitoFiles.jl)). An
@@ -101,6 +102,8 @@ pieces fit together.
 
 ### Fixed
 
+- A chat that fails to open shows its error in its own pane. The error covered the
+  dashboard and the window's other chats.
 - A worker whose Julia was updated by juliaup while it ran could not install a
   new worker build: every try failed with "could not spawn …/zstd". It now
   restarts on the new Julia first.

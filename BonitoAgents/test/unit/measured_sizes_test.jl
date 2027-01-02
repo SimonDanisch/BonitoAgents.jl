@@ -19,6 +19,7 @@
     model = chat(state)
     session = Bonito.Session()
     size_cmd(d) = BT.parse_chat_command(Dict{String,Any}(d))
+    struct Unrenderable <: BT.ChatMsg end                    # no method draws it
 
     @testset "the wire" begin
         cmd = size_cmd(("type" => "media.size", "path" => "/w/a.png", "w" => 640, "h" => 480))
@@ -123,6 +124,32 @@
         d = BT.row_dict(model, m)
         @test d["media_extra"] == 26 && d["body_h"] == Dict("800" => 426)
         @test BT.media_extra(chat(state), BT.tool_id(m)) == 26  # kept with the heights
+    end
+
+    # A folder's row has a mime but no picture: asking for its size threw, and a
+    # chat with one in its last messages did not open again.
+    @testset "a bt_show folder has a row, without a picture's size" begin
+        tc = ACP.GenericTool("show-dir", "other", "bt_show", "completed",
+                             ACP.ToolContent[ACP.TextContent("shown: $(root) (inode/directory, 2 items)")],
+                             ACP.MessageStream{ACP.ToolCall}())
+        BT.persist_tool_content!(model.history, tc)
+        m = BT.GenericToolMsg(BT.Message("show-dir", "other", "", "bt_show", "completed", "", 0.0, 0.0, nothing))
+        push!(model.msgs_store, m)
+        d = BT.transcript_tail(model)["msgs"][end]
+        @test d["show_mime"] == "inode/directory"
+        @test !haskey(d, "media")
+    end
+
+    # The error of a chat that can't render stays in that chat's pane, which the
+    # window hides with the chat. In place of the pane it covered the dashboard.
+    @testset "a chat that fails to render fails in its pane" begin
+        state.chat_models["p1"] = model
+        pane() = render_html(BT.ChatPaneRef(state, "p1", nothing, nothing))
+        failed = r"class=\"bt-chatpane\"[^>]*>\s*<pre[^>]*class=\"backtrace\""
+        @test !occursin(failed, pane())
+        push!(model.msgs_store, Unrenderable())
+        html = @test_logs (:error, "Error rendering app") match_mode = :any pane()
+        @test occursin(failed, html)
     end
 end
 
