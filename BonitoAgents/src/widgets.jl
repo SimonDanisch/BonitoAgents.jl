@@ -505,22 +505,19 @@ place_phrase(::BesideChat) = "next to this chat"
 widget_view(id::AbstractString) = "widget:" * id
 is_widget_view(view::AbstractString) = startswith(view, "widget:")
 
-# The sidebar's entries, above the chats. They look and click like a chat's row.
-function widget_rows(session::Bonito.Session, state::ServerState, current_view::Observable{String})
-    return map(session, state.widgets.boards, state.workers) do _, workers
-        rows = map(widgets_at(widget_board(state), InSidebar())) do w
-            title, view = widget_title(state, w), widget_view(w.id)
-            off = w.source isa OnWorker && !(haskey(workers, w.source.worker_id) && isopen(workers[w.source.worker_id]))
-            DOM.div(DOM.img(; src = widget_icon(state, w), alt = "", class = "bt-side-widget-icon"),
-                    DOM.span(title; class = "bt-side-name");
-                    class = "bt-side-item bt-side-widget" * (current_view[] == view ? " bt-side-active" : "") *
-                            (off ? " bt-side-off" : ""),
-                    dataProjectId = view, title = off ? "$title (its worker is offline)" : title)
-        end
-        isempty(rows) ? DOM.div() :
-            DOM.div(DOM.div("Pinned"; class = "bt-side-group"), rows; class = "bt-side-widgets")
-    end
+# Its row in the sidebar, the same as a chat's (sidebar.jl).
+item_view(w::Widget) = widget_view(w.id)
+close_item!(state::ServerState, w::Widget) = remove_widget!(state, w.id)
+function SidebarEntry(state::ServerState, w::Widget)
+    worker = source_worker(w.source)
+    return SidebarEntry(item_view(w), source_title(state, w.source), w.id, widget_title(state, w), source_path(w.source),
+                        worker, worker_online(state, worker) ? :online : :offline, :pinned, widget_icon(state, w), false)
 end
+
+source_path(::WidgetSource) = ""
+source_path(s::OnWorker) = s.path
+source_worker(::WidgetSource) = nothing
+source_worker(s::OnWorker) = s.worker_id
 
 # A widget's page. Mounted when it is first opened and kept, like a chat's pane.
 struct WidgetPage
@@ -594,9 +591,6 @@ const WidgetStyles = Styles(
     CSS(".bt-widget-chats", "max-height" => "50vh", "overflow" => "auto", "margin-top" => "var(--bw-space-3)"),
     CSS(".bt-widgetpane", "position" => "absolute", "inset" => "0", "display" => "none"),
     CSS(".bt-view-widgets", "display" => "none"),
-    CSS(".bt-side-widget-icon", "width" => "26px", "height" => "26px", "border-radius" => "7px", "margin" => "0 3px",
-        "flex-shrink" => "0", "object-fit" => "contain"),
-    CSS(".bt-side-off", "opacity" => "0.55"),
     # Adding one.
     CSS(".bt-gallery", "display" => "flex", "flex-direction" => "column", "gap" => "var(--bw-space-3)",
         "padding-top" => "var(--bw-space-3)"),

@@ -2,7 +2,7 @@
 #
 #   1. a new account starts with its recent chats and the apps; a widget is added
 #      from the dialog, renamed, moved to the sidebar and opened there full size,
-#      removed again; all of it is still there after a reload;
+#      closed there like a chat; all of it is still there after a reload;
 #   2. the agent shares an app file; Pin on its card puts it on the dashboard,
 #      where it runs and answers a click;
 #   3. Pin next to the chat: the app stands beside the chat, not beside another
@@ -71,7 +71,7 @@
             @test TK.wait_for(z, "the new name on its tab", "!!($(tab("My list")))"; timeout = 10) == true
 
             menu!(z, todo, "move:sidebar")
-            entry = "document.querySelector('.bt-side-widget[data-project-id=\"widget:$todo\"]')"
+            entry = "document.querySelector('.bt-side-item[data-project-id=\"widget:$todo\"]')"
             @test TK.wait_for(z, "its entry in the sidebar", "!!$entry && !$(widget(todo, CARD))"; timeout = 10) == true
             TK.eval_js(z, "$entry.click(); true")
             page = "document.querySelector('.bt-widgetpane[data-pane-pid=\"widget:$todo\"]')"
@@ -80,10 +80,11 @@
             TK.screenshot(z, joinpath(tempdir(), "widgets_sidebar.png"))
 
             TK.reload!(z)
-            @test TK.wait_for(z, "the entry after a reload", "!!$entry && $entry.textContent === 'My list'"; timeout = 30) == true
+            @test TK.wait_for(z, "the entry after a reload", "$entry?.querySelector('.bt-side-name').textContent === 'My list'"; timeout = 30) == true
             TK.eval_js(z, "$entry.click(); true")
             TK.wait_for(z, "the page after a reload", seen("$page?.querySelector('.bt-todo')"); timeout = 20)
-            menu!(z, todo, "remove")
+            # Its row is a chat's row: the ✕ on it takes it away.
+            TK.eval_js(z, "$entry.querySelector('.bt-side-close').click(); true")
             @test TK.wait_for(z, "home without it", "!$entry && " * seen(CARD); timeout = 10) == true
 
             # Its day line is SVG: it once came with the page only, not into an open one.

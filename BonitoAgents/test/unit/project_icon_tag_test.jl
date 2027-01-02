@@ -34,6 +34,11 @@
     @test_throws ArgumentError BT.project_icon_for("p1", "VulkanDev", "VulkanDev", "", "Laptop"; color = BT.worker_color(0))
     @test_throws ArgumentError BT.project_icon_for("p1", "VulkanDev", "VulkanDev", "L", ""; color = BT.worker_color(0))
 
+    # What the server shows itself is on no worker: no badge at all.
+    own = html(BT.project_icon_for("w1", "To-dos", "w1", nothing, nothing; color = BT.worker_color(Dict(), nothing)))
+    @test !occursin("bt-proj-tag", own)
+    @test title(own) == "To-dos"
+
     # The label comes from the worker record; a worker the server does not know
     # is named by its id, never by the folder.
     state = BT.ServerState(; state_dir = mktempdir(), working_dir = mktempdir())
