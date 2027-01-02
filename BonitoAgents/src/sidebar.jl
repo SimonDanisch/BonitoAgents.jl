@@ -1352,6 +1352,9 @@ const UnifiedShellStyles = Bonito.Styles(
         "display" => "none", "flex-direction" => "column", "min-width" => "0",
         "pointer-events" => "auto"),
     CSS(".bt-chatpane[aria-hidden=false]", "display" => "flex"),
+    # The error of a chat that failed to render.
+    CSS(".bt-chatpane > .backtrace", "margin" => "0", "padding" => "var(--bw-space-4)",
+        "overflow" => "auto", "background" => "var(--bw-bg)"),
     # The chat, in a pane it shares with widgets.
     CSS(".bt-chat-beside", "flex" => "1 1 auto", "min-height" => "0", "min-width" => "0",
         "display" => "flex", "flex-direction" => "column", "background" => "var(--bw-bg)"),
@@ -1589,10 +1592,20 @@ struct ChatPaneRef
     widgets  :: Union{Nothing,WidgetWindow}
 end
 
-# Render one kept-alive chat pane. The pane is absolutely positioned to fill the
-# view area and toggled visible/hidden by the nav handler (see `unified_main`),
-# never re-rendered.
-function Bonito.jsrender(session::Bonito.Session, r::ChatPaneRef)
+# What a chat's pane holds. A chat that fails to render shows its error here, IN
+# its pane. Caught further up, the error would replace the pane, and nothing
+# hides it then: it covered the dashboard and every other chat of the window.
+# A component, so the pane renders it once: a node rendered a second time loses
+# its `Styles`.
+struct ChatPaneContent
+    pane :: ChatPaneRef
+end
+
+Bonito.jsrender(session::Bonito.Session, c::ChatPaneContent) =
+    Bonito.handle_render_error(() -> Bonito.jsrender(session, chatpane_content(session, c.pane)), session)
+
+# The chat, next to its widgets when it has some.
+function chatpane_content(session::Bonito.Session, r::ChatPaneRef)
     model = get(r.state.chat_models, r.pid, nothing)
     # The flex sizing is load-bearing: the chat shell (.bt-app) is height:100%,
     # so the wrapper must be a flex column that fills, or the chat collapses.
@@ -1607,11 +1620,16 @@ function Bonito.jsrender(session::Bonito.Session, r::ChatPaneRef)
         DOM.div(view; style = Styles("flex" => "1 1 auto", "min-height" => "0",
                                      "display" => "flex", "flex-direction" => "column"))
     end
-    if r.widgets !== nothing
-        inner = widget_workspace(session, r.widgets, BesideChat(r.pid),
-                                 [Panel("chat", DOM.div(inner; class = "bt-chat-beside"); label = "Chat")])
-    end
-    pane = DOM.div(inner; class = "bt-chatpane", dataPanePid = r.pid,
+    r.widgets === nothing && return inner
+    return widget_workspace(session, r.widgets, BesideChat(r.pid),
+                            [Panel("chat", DOM.div(inner; class = "bt-chat-beside"); label = "Chat")])
+end
+
+# Render one kept-alive chat pane. The pane is absolutely positioned to fill the
+# view area and toggled visible/hidden by the nav handler (see `unified_main`),
+# never re-rendered.
+function Bonito.jsrender(session::Bonito.Session, r::ChatPaneRef)
+    pane = DOM.div(ChatPaneContent(r); class = "bt-chatpane", dataPanePid = r.pid,
                    var"aria-hidden" = "true", inert = true)
     # Self-initialize visibility on mount: a pane the KeyedList adds while its
     # chat is ALREADY the active view must reveal itself (the nav handler ran
@@ -1626,8 +1644,14 @@ function Bonito.jsrender(session::Bonito.Session, r::ChatPaneRef)
         const visible = el.dataset.panePid === active;
         el.setAttribute('aria-hidden', String(!visible));
         el.inert = !visible;
-        const chat = el.querySelector('.bt-messages')?.__bt_chat;
+        const messages = el.querySelector('.bt-messages');
+        const chat = messages?.__bt_chat;
         if (chat) visible ? chat.onShown() : chat.onHidden();
+        // No transcript (its render failed): no rows for the load card to wait for.
+        if (!messages) {
+            el.dataset.btSettled = '1';
+            window.dispatchEvent(new CustomEvent('bt-chat-settled', {detail: el.dataset.panePid}));
+        }
     }""")
     Bonito.jsrender(session, pane)
 end

@@ -101,6 +101,8 @@ pieces fit together.
 
 ### Fixed
 
+- A chat that fails to open shows its error in its own pane. The error covered the
+  dashboard and the window's other chats.
 - A worker whose Julia was updated by juliaup while it ran could not install a
   new worker build: every try failed with "could not spawn …/zstd". It now
   restarts on the new Julia first.

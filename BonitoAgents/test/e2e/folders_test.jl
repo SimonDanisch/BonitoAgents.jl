@@ -1,7 +1,8 @@
 # A worker's folder in the file explorer (BonitoFiles), every way a user gets to it:
 #
 #   1. the agent shows a folder: a card with its files as thumbnails; a double
-#      click on a picture shows it there, one on a text file opens the editor;
+#      click on a picture shows it there, one on a text file opens the editor; the
+#      card is there after a reload;
 #   2. the card's "Open in a tab"; the file tree's button on a folder; a file
 #      made meanwhile shows up in the open explorer;
 #   3. Pin on the card: a widget on the dashboard, there after a reload too; and a
@@ -67,6 +68,14 @@
                 !![...document.querySelectorAll('.bt-file-view .view-lines')].find(e => e.innerText.replaceAll('\\u00a0', ' ').includes('render(i) = i'))""";
                 timeout = 60) == true
             @test TK.eval_js(z, "!!$CARD.querySelector('.bf-maximized')") == false
+        end
+
+        # The transcript from history: the folder's row is in the page that opens.
+        @testset "after a reload" begin
+            TK.navigate(z, "/?pid=$pid")
+            @test TK.wait_for(z, "the files again", labels(CARD) * ".includes('frame_1.png')"; timeout = 60) == true
+            TK.to_dashboard(z)
+            @test TK.eval_js(z, "!!document.querySelector('.backtrace')") == false
         end
 
         TAB = "document.querySelector('.bt-folder-tab')"
